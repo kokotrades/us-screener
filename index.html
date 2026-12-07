@@ -65,14 +65,6 @@
           <span id="dataSourceText">Sample US Data</span>
         </span>
 
-        <input type="file" id="eodJsonFileInput" accept=".json,application/json" class="hidden" />
-        <button type="button" id="loadEodFileBtn" class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 transition cursor-pointer" title="Manually upload a local us_eod_data.json file">
-          <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
-          </svg>
-          <span>Load JSON</span>
-        </button>
-
         <button type="button" id="toggleFiltersBtn" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 transition cursor-pointer">
           <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
@@ -152,7 +144,7 @@
                 <span class="w-6 h-6 rounded-md bg-sky-100 text-sky-700 font-bold flex items-center justify-center shrink-0 mt-0.5 text-[11px]">MA</span>
                 <div>
                   <div class="font-semibold text-slate-800">Moving Average (EMA / SMA)</div>
-                  <div class="text-[11px] text-slate-500 mt-0.5">Price vs EMA/SMA, EMA vs SMA, or Crossover (5–200)</div>
+                  <div class="text-[11px] text-slate-500 mt-0.5">Daily (1D), Weekly (1W), or Monthly (1M) EMA/SMA &amp; Crossovers</div>
                 </div>
               </button>
               <div class="my-1 border-t border-slate-100"></div>
@@ -745,6 +737,12 @@
       { value: 'cross_below', label: 'Crosses Below (↓)' }
     ];
 
+    const MA_TIMEFRAMES = [
+      { value: '1D', label: 'Daily (1D)' },
+      { value: '1W', label: 'Weekly (1W)' },
+      { value: '1M', label: 'Monthly (1M)' }
+    ];
+
     const STORAGE_KEY = 'kokotrades_us_screener_prefs_v1';
 
     // =========================================================================
@@ -841,6 +839,11 @@
       const prevClose = +(close / (1 + (pctChange || 3) / 100)).toFixed(2);
       const ma = {};
       const prevMa = { close: prevClose };
+      const maW = {};
+      const prevMaW = { close: +(prevClose * 0.985).toFixed(2) };
+      const maM = {};
+      const prevMaM = { close: +(prevClose * 0.96).toFixed(2) };
+
       MA_PERIOD_LIST.forEach(p => {
         const discount = Math.min(0.28, Math.log10(p + 1) * 0.085 + (rand() - 0.35) * 0.04);
         const eVal = +(close * (1 - discount)).toFixed(2);
@@ -849,8 +852,24 @@
         ma[`s${p}`] = sVal;
         prevMa[`e${p}`] = +(eVal * (0.994 + rand() * 0.008)).toFixed(2);
         prevMa[`s${p}`] = +(sVal * (0.994 + rand() * 0.008)).toFixed(2);
+
+        const wDiscount = Math.min(0.35, discount * 1.35);
+        const ewVal = +(close * (1 - wDiscount)).toFixed(2);
+        const swVal = +(close * (1 - wDiscount * 1.05)).toFixed(2);
+        maW[`e${p}`] = ewVal;
+        maW[`s${p}`] = swVal;
+        prevMaW[`e${p}`] = +(ewVal * (0.99 + rand() * 0.012)).toFixed(2);
+        prevMaW[`s${p}`] = +(swVal * (0.99 + rand() * 0.012)).toFixed(2);
+
+        const mDiscount = Math.min(0.42, discount * 1.7);
+        const emVal = +(close * (1 - mDiscount)).toFixed(2);
+        const smVal = +(close * (1 - mDiscount * 1.05)).toFixed(2);
+        maM[`e${p}`] = emVal;
+        maM[`s${p}`] = smVal;
+        prevMaM[`e${p}`] = +(emVal * (0.985 + rand() * 0.018)).toFixed(2);
+        prevMaM[`s${p}`] = +(smVal * (0.985 + rand() * 0.018)).toFixed(2);
       });
-      return { ma, prevMa };
+      return { ma, prevMa, maW, prevMaW, maM, prevMaM };
     }
 
     function generateRawTradingHistory(totalDays = 504) {
@@ -892,7 +911,7 @@
           const turnover = Math.round(intradayVwap * volume);
           const rsi14W = +(36 + rand() * 42).toFixed(1);
           const rsi14M = +(38 + rand() * 38).toFixed(1);
-          const { ma, prevMa } = buildSyntheticMaSnapshot(close, pctChange, rand);
+          const { ma, prevMa, maW, prevMaW, maM, prevMaM } = buildSyntheticMaSnapshot(close, pctChange, rand);
 
           dailyStocks.push({
             symbol: base.symbol,
@@ -910,7 +929,11 @@
             rsi14W,
             rsi14M,
             ma,
-            prevMa
+            prevMa,
+            maW,
+            prevMaW,
+            maM,
+            prevMaM
           });
         }
 
@@ -923,7 +946,7 @@
           const emaVol30 = Math.round(45000 + rand() * 650000);
           const volume = Math.round(emaVol30 * volMult);
           const intradayVwap = +(close * 0.992).toFixed(2);
-          const { ma, prevMa } = buildSyntheticMaSnapshot(close, pctChange, rand);
+          const { ma, prevMa, maW, prevMaW, maM, prevMaM } = buildSyntheticMaSnapshot(close, pctChange, rand);
 
           dailyStocks.push({
             symbol: `${template.symbol.slice(0, 3)}${String.fromCharCode(65 + (extraIdx % 26))}`,
@@ -941,7 +964,11 @@
             rsi14W: +(40 + rand() * 36).toFixed(1),
             rsi14M: +(41 + rand() * 34).toFixed(1),
             ma,
-            prevMa
+            prevMa,
+            maW,
+            prevMaW,
+            maM,
+            prevMaM
           });
           extraIdx++;
         }
@@ -968,15 +995,28 @@
       minRsiM: 40
     };
 
+    const FILTER_INPUT_MAP = {
+      volMult: 'inputVolMult',
+      minEmaVol: 'inputMinEmaVol',
+      minGain: 'inputMinGain',
+      minPrice: 'inputMinPrice',
+      minMktCap: 'inputMinMktCap',
+      minTurnoverM: 'inputMinTurnover',
+      minRsiW: 'inputMinRsiW',
+      minRsiM: 'inputMinRsiM'
+    };
+
     const state = {
       exchangeSegment: 'ALL',
       filters: { ...DEFAULT_FILTERS },
       pausedFilters: new Set(),
       customFilters: [],
+      maPeriods: [...MA_PERIOD_LIST],
       captureFloor: null,
       isLegacyFloor: false,
       missingRsiInJson: false,
       missingMaInJson: false,
+      missingMtfMaInJson: false,
       filteredHistory: [],
       selectedDate: '',
       activeSectors: new Set(GICS_SECTORS.map(s => s.key)),
@@ -1035,9 +1075,12 @@
         }
 
         if (Array.isArray(saved.customFilters)) {
-          state.customFilters = saved.customFilters.filter(
-            cf => cf && typeof cf.id === 'string' && cf.type === 'ma'
-          );
+          state.customFilters = saved.customFilters
+            .filter(cf => cf && typeof cf.id === 'string' && cf.type === 'ma')
+            .map(cf => ({
+              ...cf,
+              tf: cf.tf === '1W' || cf.tf === '1M' ? cf.tf : '1D'
+            }));
         }
 
         // Sync restored numeric values back into the 8 input boxes
@@ -1163,25 +1206,56 @@
       return true;
     }
 
-    function getStockMaValue(stock, key, usePrev = false) {
+    function getStockMaValue(stock, key, tf = '1D', usePrev = false) {
+      // Compact array format exported by fetch_us_eod.py (keeps JSON well under GitHub's 100 MB limit)
+      const periods = state.maPeriods || MA_PERIOD_LIST;
+      const P = periods.length;
+      const arrField = tf === '1W' ? 'm1w' : tf === '1M' ? 'm1m' : 'm1d';
+      const arr = stock[arrField];
+      if (Array.isArray(arr) && arr.length >= 4 * P + 1) {
+        if (key === 'close') {
+          if (!usePrev) return typeof stock.price === 'number' ? stock.price : null;
+          const prevC = arr[2 * P];
+          return typeof prevC === 'number' ? prevC : null;
+        }
+        const isSma = key.startsWith('s');
+        const periodNum = Number(key.slice(1));
+        const pIdx = periods.indexOf(periodNum);
+        if (pIdx === -1) return null;
+        const idx = usePrev
+          ? (isSma ? 3 * P + 1 + pIdx : 2 * P + 1 + pIdx)
+          : (isSma ? P + pIdx : pIdx);
+        const val = arr[idx];
+        return typeof val === 'number' ? val : null;
+      }
+
+      // Legacy object format fallback (built-in sample dataset or older JSON)
+      const curField = tf === '1W' ? 'maW' : tf === '1M' ? 'maM' : 'ma';
+      const prevField = tf === '1W' ? 'prevMaW' : tf === '1M' ? 'prevMaM' : 'prevMa';
+
       if (usePrev) {
-        const prev = stock.prevMa;
+        const prev = stock[prevField];
         if (!prev || typeof prev !== 'object') return null;
         if (key === 'close') return typeof prev.close === 'number' ? prev.close : null;
         return typeof prev[key] === 'number' ? prev[key] : null;
       }
       if (key === 'close') return typeof stock.price === 'number' ? stock.price : null;
-      const cur = stock.ma;
+      const cur = stock[curField];
       if (!cur || typeof cur !== 'object') return null;
       return typeof cur[key] === 'number' ? cur[key] : null;
     }
 
     function evaluateMovingAverageRule(stock, rule) {
-      // If loaded JSON predates Moving Average export, allow row through while showing warning banner
-      if (!stock.ma || typeof stock.ma !== 'object') return true;
+      const tf = rule.tf || '1D';
+      const arrField = tf === '1W' ? 'm1w' : tf === '1M' ? 'm1m' : 'm1d';
+      const curField = tf === '1W' ? 'maW' : tf === '1M' ? 'maM' : 'ma';
 
-      const lhsCur = getStockMaValue(stock, rule.lhs, false);
-      const rhsCur = getStockMaValue(stock, rule.rhs, false);
+      const hasCompactArr = Array.isArray(stock[arrField]);
+      const hasLegacyObj = Boolean(stock[curField] && typeof stock[curField] === 'object');
+      if (!hasCompactArr && !hasLegacyObj) return true;
+
+      const lhsCur = getStockMaValue(stock, rule.lhs, tf, false);
+      const rhsCur = getStockMaValue(stock, rule.rhs, tf, false);
       if (lhsCur === null || rhsCur === null) return true;
 
       const op = rule.op || 'gt';
@@ -1191,8 +1265,8 @@
       if (op === 'lte') return lhsCur <= rhsCur;
 
       if (op === 'cross_above' || op === 'cross_below') {
-        const lhsPrev = getStockMaValue(stock, rule.lhs, true);
-        const rhsPrev = getStockMaValue(stock, rule.rhs, true);
+        const lhsPrev = getStockMaValue(stock, rule.lhs, tf, true);
+        const rhsPrev = getStockMaValue(stock, rule.rhs, tf, true);
         if (lhsPrev === null || rhsPrev === null) return false;
         if (op === 'cross_above') {
           return lhsCur > rhsCur && lhsPrev <= rhsPrev;
@@ -1305,9 +1379,17 @@
       const hasActiveMaFilter = state.customFilters.some(
         cf => cf.type === 'ma' && !state.pausedFilters.has(cf.id)
       );
+      const hasActiveMtfMaFilter = state.customFilters.some(
+        cf => cf.type === 'ma' && (cf.tf === '1W' || cf.tf === '1M') && !state.pausedFilters.has(cf.id)
+      );
       if (state.missingMaInJson && hasActiveMaFilter) {
         banner.classList.remove('hidden');
         textEl.textContent = 'Loaded EOD JSON does not include EMA/SMA data yet. Update fetch_us_eod.py & re-run GitHub Actions once to activate Moving Average filtering.';
+        return;
+      }
+      if (state.missingMtfMaInJson && hasActiveMtfMaFilter) {
+        banner.classList.remove('hidden');
+        textEl.textContent = 'Loaded EOD JSON does not include Weekly (1W) / Monthly (1M) Moving Averages yet. Update fetch_us_eod.py & re-run GitHub Actions once to activate 1W/1M MA filtering.';
         return;
       }
 
@@ -1371,22 +1453,12 @@
     const PAUSE_ICON_SVG = `<svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path d="M5.75 3a.75.75 0 00-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 00.75-.75V3.75A.75.75 0 007.25 3h-1.5zm7 0a.75.75 0 00-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 00.75-.75V3.75a.75.75 0 00-.75-.75h-1.5z" /></svg>`;
     const PLAY_ICON_SVG = `<svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path d="M6.3 2.841A1.5 1.5 0 004 4.11V15.89a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z" /></svg>`;
 
-    const FILTER_INPUT_MAP = {
-      volMult: 'inputVolMult',
-      minEmaVol: 'inputMinEmaVol',
-      minGain: 'inputMinGain',
-      minPrice: 'inputMinPrice',
-      minMktCap: 'inputMinMktCap',
-      minTurnoverM: 'inputMinTurnover',
-      minRsiW: 'inputMinRsiW',
-      minRsiM: 'inputMinRsiM'
-    };
-
-    function addCustomMovingAverageFilter(lhs = 'close', op = 'gt', rhs = 'e21') {
+    function addCustomMovingAverageFilter(lhs = 'close', op = 'gt', rhs = 'e21', tf = '1D') {
       const id = `ma_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
       state.customFilters.push({
         id,
         type: 'ma',
+        tf,
         lhs,
         op,
         rhs
@@ -1413,6 +1485,7 @@
       container.innerHTML = state.customFilters
         .map(rule => {
           const isPaused = state.pausedFilters.has(rule.id);
+          const ruleTf = rule.tf || '1D';
           const cardClasses = isPaused
             ? 'flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-dashed border-amber-300 bg-amber-50/40 shadow-2xs transition'
             : 'flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-2 rounded-lg border border-sky-200/90 shadow-2xs transition';
@@ -1423,6 +1496,10 @@
 
           const selectDisabledAttr = isPaused ? 'disabled' : '';
           const selectOpacityClass = isPaused ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer';
+
+          const tfOptsHtml = MA_TIMEFRAMES.map(
+            opt => `<option value="${opt.value}" ${ruleTf === opt.value ? 'selected' : ''}>${opt.label}</option>`
+          ).join('');
 
           const lhsOptsHtml = MA_LHS_OPTIONS.map(
             opt => `<option value="${opt.value}" ${rule.lhs === opt.value ? 'selected' : ''}>${opt.label}</option>`
@@ -1443,6 +1520,11 @@
                   ${isPaused ? PLAY_ICON_SVG : PAUSE_ICON_SVG}
                 </button>
                 <span class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200/70 font-semibold text-[11px] ${isPaused ? 'opacity-50' : ''}">MA</span>
+
+                <select data-custom-field="tf" data-custom-id="${rule.id}" ${selectDisabledAttr}
+                  class="px-2 py-1 rounded font-semibold text-indigo-800 bg-indigo-50/80 hover:bg-indigo-100/80 border border-indigo-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 ${selectOpacityClass}">
+                  ${tfOptsHtml}
+                </select>
 
                 <select data-custom-field="lhs" data-custom-id="${rule.id}" ${selectDisabledAttr}
                   class="px-2 py-1 rounded font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200/70 border border-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500/30 ${selectOpacityClass}">
@@ -1958,8 +2040,10 @@
         const rsiText = (typeof stock.rsi14W === 'number' && typeof stock.rsi14M === 'number')
           ? ` • RSI(14) 1W: ${stock.rsi14W.toFixed(1)} | 1M: ${stock.rsi14M.toFixed(1)}`
           : '';
-        const maText = (stock.ma && typeof stock.ma.e20 === 'number' && typeof stock.ma.e50 === 'number')
-          ? ` • EMA20: $${stock.ma.e20.toFixed(2)} | EMA50: $${stock.ma.e50.toFixed(2)}`
+        const e20Val = getStockMaValue(stock, 'e20', '1D', false);
+        const e50Val = getStockMaValue(stock, 'e50', '1D', false);
+        const maText = (typeof e20Val === 'number' && typeof e50Val === 'number')
+          ? ` • EMA20: $${e20Val.toFixed(2)} | EMA50: $${e50Val.toFixed(2)}`
           : '';
         subEl.textContent = `Session Date: ${formatDisplayDate(state.selectedDate)} • ${stock.exchange || 'NASDAQ'} • Market Cap: ${formatCompactDollar((stock.mktCapM || 0) * 1000000)}${rsiText}${maText}`;
       }
@@ -2159,9 +2243,21 @@
 
       rawHistory = parsed.history;
       state.realCandles = parsed.candles || {};
+      state.maPeriods = Array.isArray(parsed.maPeriods) && parsed.maPeriods.length
+        ? parsed.maPeriods
+        : [...MA_PERIOD_LIST];
       const sampleStock = rawHistory.flatMap(d => d.stocks || [])[0];
       state.missingRsiInJson = Boolean(sampleStock && typeof sampleStock.rsi14W !== 'number');
-      state.missingMaInJson = Boolean(sampleStock && (!sampleStock.ma || typeof sampleStock.ma !== 'object'));
+      state.missingMaInJson = Boolean(
+        sampleStock &&
+        !Array.isArray(sampleStock.m1d) &&
+        (!sampleStock.ma || typeof sampleStock.ma !== 'object')
+      );
+      state.missingMtfMaInJson = Boolean(
+        sampleStock &&
+        !Array.isArray(sampleStock.m1w) &&
+        (!sampleStock.maW || typeof sampleStock.maW !== 'object')
+      );
       state.isLegacyFloor = !parsed.captureFloor;
       state.captureFloor = parsed.captureFloor || {
         minTurnoverM: 5.0,
@@ -2409,28 +2505,6 @@
           if (toggleFiltersLabel) {
             toggleFiltersLabel.textContent = isHidden ? 'Show Filters' : 'Hide Filters';
           }
-        });
-      }
-
-      // Manual JSON file loader
-      const loadEodFileBtn = document.getElementById('loadEodFileBtn');
-      const eodJsonFileInput = document.getElementById('eodJsonFileInput');
-      if (loadEodFileBtn && eodJsonFileInput) {
-        loadEodFileBtn.addEventListener('click', () => eodJsonFileInput.click());
-        eodJsonFileInput.addEventListener('change', e => {
-          const file = e.target.files && e.target.files[0];
-          if (!file) return;
-          const reader = new FileReader();
-          reader.onload = ev => {
-            try {
-              const parsed = JSON.parse(ev.target.result);
-              loadEodJsonPayload(parsed, 'Loaded EOD');
-              showToast(`Loaded ${file.name}`);
-            } catch (err) {
-              showToast('Could not parse JSON file');
-            }
-          };
-          reader.readAsText(file);
         });
       }
 
