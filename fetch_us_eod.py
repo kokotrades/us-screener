@@ -3,8 +3,8 @@ US Market EOD & True Intraday VWAP Screener Data Generator
 ==========================================================
 Fetches All US Equities (NYSE, NASDAQ, NYSE American/AMEX, CBOE, OTC & ADRs),
 evaluates your breakout scan across the last 2 years (504 trading days),
-computes TRUE intraday VWAP from 5-minute bars, and exports `us_eod_data.json`
-for the Chartink-style US dashboard.
+computes TRUE intraday VWAP from 5-minute bars, Moving Averages (EMA & SMA),
+Weekly/Monthly Wilder RSI(14), and exports `us_eod_data.json` for the web dashboard.
 
 Requirements:
     pip install yfinance pandas numpy requests
@@ -48,6 +48,9 @@ SECTOR_MAP = {
     "Real Estate": "real estate",
     "Utilities": "utilities",
 }
+
+# Standard Moving Average periods computed for both EMA and SMA
+MA_PERIODS = (5, 9, 10, 20, 21, 50, 100, 150, 200)
 
 
 class YahooCrumbSession:
@@ -380,7 +383,7 @@ def fetch_us_common_stocks(max_symbols: int = 0) -> pd.DataFrame:
 def download_daily_ohlcv_batched(symbols: List[str], batch_size: int = 200) -> Dict[str, pd.DataFrame]:
     """
     Downloads 4 years of daily OHLCV bars in batches (providing full 14-month
-    warmup for Weekly & Monthly Wilder RSI across the entire 2-year backtest).
+    warmup for Weekly & Monthly Wilder RSI and 200-day MAs across the entire 2-year backtest).
     """
     print(f"[2/5] Downloading 4-year daily OHLCV bars for {len(symbols):,} symbols...")
     daily_data: Dict[str, pd.DataFrame] = {}
@@ -503,11 +506,12 @@ def prefilter_candidates(
     turnover_min: float = 1_000_000.0,
 ) -> Dict[str, pd.DataFrame]:
     """
-    Computes daily technical indicators plus point-in-time Weekly RSI(14) and
-    Monthly RSI(14) using a wide capture floor so you can interactively adjust
-    or pause filters directly in the web dashboard without re-fetching.
+    Computes daily technical indicators, Moving Averages (EMA & SMA across standard
+    periods + prior-day values for crossover evaluation), and point-in-time Weekly
+    RSI(14) & Monthly RSI(14) using a wide capture floor so you can interactively
+    adjust, add, or pause filters directly in the web dashboard without re-fetching.
     """
-    print("[3/5] Evaluating daily volume, % gain, liquidity, and 1W/1M RSI(14)...")
+    print("[3/5] Evaluating daily volume, % gain, liquidity, EMAs/SMAs, and 1W/1M RSI(14)...")
     candidates: Dict[str, pd.DataFrame] = {}
 
     for sym, df in daily_data.items():
@@ -515,10 +519,20 @@ def prefilter_candidates(
         df["ema_vol_20"] = df["Volume"].ewm(span=20, adjust=False).mean()
         df["ema_vol_30"] = df["Volume"].ewm(span=30, adjust=False).mean()
         df["sma_vol_20"] = df["Volume"].rolling(20, min_periods=1).mean()
-        df["pct_chg"] = ((df["Close"] - df["Close"].shift(1)) / df["Close"].shift(1) * 100.0).fillna(0.0)
+        df["prev_close"] = df["Close"].shift(1).fillna(df["Close"])
+        df["pct_chg"] = ((df["Close"] - df["prev_close"]) / df["prev_close"].replace(0, np.nan) * 100.0).fillna(0.0)
         df["vol_mult"] = (df["Volume"] / df["ema_vol_20"].replace(0, np.nan)).fillna(0.0)
         df["rsi_14_w"] = _compute_point_in_time_mtf_rsi(df["Close"], freq="W-FRI", period=14)
         df["rsi_14_m"] = _compute_point_in_time_mtf_rsi(df["Close"], freq="M", period=14)
+
+        # Compute full-history EMA & SMA series + 1-day shifted values for true crossover checks
+        for p in MA_PERIODS:
+            ema_series = df["Close"].ewm(span=p, adjust=False).mean()
+            sma_series = df["Close"].rolling(p, min_periods=1).mean()
+            df[f"ema_{p}"] = ema_series
+            df[f"sma_{p}"] = sma_series
+            df[f"prev_ema_{p}"] = ema_series.shift(1).fillna(ema_series)
+            df[f"prev_sma_{p}"] = sma_series.shift(1).fillna(sma_series)
 
         # Typical price proxy before 5-minute intraday VWAP refinement
         df["vwap"] = (df["High"] + df["Low"] + df["Close"]) / 3.0
@@ -742,7 +756,7 @@ def build_json_payload(
             .fillna(0.0)
         )
 
-        # Re-verify exact Chartink VWAP turnover rule using true intraday VWAP
+        # Re-verify exact VWAP turnover rule using true intraday VWAP
         final_pass = (
             df["pre_pass"].fillna(False)
             & df["Close"].notna()
@@ -757,6 +771,16 @@ def build_json_payload(
             d_str = row["date_str"]
             day_turnover = _safe_int(row["final_turnover_day"], default=0)
             avg_turnover_20d = _safe_int(row["final_turnover_20d"], default=day_turnover)
+            close_val = _safe_float(row["Close"], digits=2, default=0.0)
+            prev_close_val = _safe_float(row.get("prev_close", close_val), digits=2, default=close_val)
+
+            ma_cur: Dict[str, float] = {}
+            ma_prev: Dict[str, float] = {"close": prev_close_val}
+            for p in MA_PERIODS:
+                ma_cur[f"e{p}"] = _safe_float(row.get(f"ema_{p}", close_val), digits=2, default=close_val)
+                ma_cur[f"s{p}"] = _safe_float(row.get(f"sma_{p}", close_val), digits=2, default=close_val)
+                ma_prev[f"e{p}"] = _safe_float(row.get(f"prev_ema_{p}", prev_close_val), digits=2, default=prev_close_val)
+                ma_prev[f"s{p}"] = _safe_float(row.get(f"prev_sma_{p}", prev_close_val), digits=2, default=prev_close_val)
 
             history_by_date[d_str].append(
                 {
@@ -764,7 +788,7 @@ def build_json_payload(
                     "name": name_lookup.get(sym, sym),
                     "exchange": exch_lookup.get(sym, "NASDAQ"),
                     "sector": meta["sector"],
-                    "price": _safe_float(row["Close"], digits=2, default=0.0),
+                    "price": close_val,
                     "intradayVwap": _safe_float(row["final_vwap"], digits=2, default=0.0),
                     "pctChange": _safe_float(row["pct_chg"], digits=2, default=0.0),
                     "volume": _safe_int(row["Volume"], default=0),
@@ -775,6 +799,8 @@ def build_json_payload(
                     "turnover20d": avg_turnover_20d,
                     "rsi14W": _safe_float(row.get("rsi_14_w", 50.0), digits=1, default=50.0),
                     "rsi14M": _safe_float(row.get("rsi_14_m", 50.0), digits=1, default=50.0),
+                    "ma": ma_cur,
+                    "prevMa": ma_prev,
                 }
             )
 
