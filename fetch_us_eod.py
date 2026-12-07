@@ -382,10 +382,11 @@ def fetch_us_common_stocks(max_symbols: int = 0) -> pd.DataFrame:
 
 def download_daily_ohlcv_batched(symbols: List[str], batch_size: int = 200) -> Dict[str, pd.DataFrame]:
     """
-    Downloads 4 years of daily OHLCV bars in batches (providing full 14-month
-    warmup for Weekly & Monthly Wilder RSI and 200-day MAs across the entire 2-year backtest).
+    Downloads 5 years of daily OHLCV bars in batches (providing full 14-month
+    warmup for Weekly & Monthly Wilder RSI and Daily/Weekly/Monthly MAs across
+    the entire 2-year backtest).
     """
-    print(f"[2/5] Downloading 4-year daily OHLCV bars for {len(symbols):,} symbols...")
+    print(f"[2/5] Downloading 5-year daily OHLCV bars for {len(symbols):,} symbols...")
     daily_data: Dict[str, pd.DataFrame] = {}
     if not symbols:
         return daily_data
@@ -394,7 +395,7 @@ def download_daily_ohlcv_batched(symbols: List[str], batch_size: int = 200) -> D
     for b_idx in range(total_batches):
         chunk = symbols[b_idx * batch_size : (b_idx + 1) * batch_size]
         print(f"      Batch {b_idx + 1}/{total_batches} ({len(chunk)} symbols)...")
-        raw = _download_yf_with_retry(chunk, period="4y", interval="1d", max_retries=3)
+        raw = _download_yf_with_retry(chunk, period="5y", interval="1d", max_retries=3)
         if raw.empty:
             continue
 
@@ -496,64 +497,176 @@ def _compute_point_in_time_mtf_rsi(close_series: pd.Series, freq: str, period: i
     return pd.Series(rsi_out, index=close_series.index, dtype=float)
 
 
+def _compute_point_in_time_mtf_mas(
+    close_series: pd.Series,
+    freq: str,
+    periods: Tuple[int, ...] = MA_PERIODS,
+) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray]]:
+    """
+    Computes point-in-time EMA & SMA series on a higher timeframe ('W-FRI' or 'M')
+    for every daily bar without look-ahead bias, returning both the current
+    in-progress period MA values and the prior completed period MA values
+    (for accurate Weekly/Monthly crossover checks).
+    """
+    idx = pd.DatetimeIndex(close_series.index)
+    if idx.tz is not None:
+        idx = idx.tz_convert("America/New_York").tz_localize(None)
+
+    closes = close_series.to_numpy(dtype=float)
+    n = len(closes)
+    cur_out: Dict[str, np.ndarray] = {}
+    prev_out: Dict[str, np.ndarray] = {"close": closes.copy()}
+
+    if n == 0:
+        for p in periods:
+            cur_out[f"e{p}"] = np.array([], dtype=float)
+            cur_out[f"s{p}"] = np.array([], dtype=float)
+            prev_out[f"e{p}"] = np.array([], dtype=float)
+            prev_out[f"s{p}"] = np.array([], dtype=float)
+        return cur_out, prev_out
+
+    tf_periods = idx.to_period(freq)
+    period_end_positions: List[int] = []
+    for i in range(n):
+        if i == n - 1 or tf_periods[i] != tf_periods[i + 1]:
+            period_end_positions.append(i)
+
+    num_periods = len(period_end_positions)
+    period_closes = np.array([closes[pos] for pos in period_end_positions], dtype=float)
+    csum = np.concatenate(([0.0], np.cumsum(period_closes)))
+
+    # Map each daily bar index i -> its enclosing higher-timeframe period index p_idx
+    bar_p_idx = np.zeros(n, dtype=int)
+    p_idx = 0
+    for i in range(n):
+        while p_idx < num_periods - 1 and i > period_end_positions[p_idx]:
+            p_idx += 1
+        bar_p_idx[i] = p_idx
+
+    prev_close_arr = np.empty(n, dtype=float)
+    for i in range(n):
+        pi = bar_p_idx[i]
+        prev_close_arr[i] = closes[i] if pi == 0 else period_closes[pi - 1]
+    prev_out["close"] = prev_close_arr
+
+    for p in periods:
+        alpha = 2.0 / float(p + 1)
+        ema_completed = np.empty(num_periods, dtype=float)
+        ema_completed[0] = period_closes[0]
+        for k in range(1, num_periods):
+            ema_completed[k] = alpha * period_closes[k] + (1.0 - alpha) * ema_completed[k - 1]
+
+        ema_cur_arr = np.empty(n, dtype=float)
+        ema_prev_arr = np.empty(n, dtype=float)
+        sma_cur_arr = np.empty(n, dtype=float)
+        sma_prev_arr = np.empty(n, dtype=float)
+
+        for i in range(n):
+            pi = bar_p_idx[i]
+            c_val = closes[i]
+            if pi == 0:
+                ema_prev_arr[i] = c_val
+                ema_cur_arr[i] = c_val
+                sma_prev_arr[i] = c_val
+                sma_cur_arr[i] = c_val
+            else:
+                e_prev = ema_completed[pi - 1]
+                ema_prev_arr[i] = e_prev
+                ema_cur_arr[i] = alpha * c_val + (1.0 - alpha) * e_prev
+
+                start_prev = max(0, pi - p)
+                sma_prev_arr[i] = (csum[pi] - csum[start_prev]) / float(pi - start_prev)
+
+                if p <= 1:
+                    sma_cur_arr[i] = c_val
+                else:
+                    start_cur = max(0, pi - (p - 1))
+                    cnt_prev = pi - start_cur
+                    sma_cur_arr[i] = ((csum[pi] - csum[start_cur]) + c_val) / float(cnt_prev + 1)
+
+        cur_out[f"e{p}"] = ema_cur_arr
+        cur_out[f"s{p}"] = sma_cur_arr
+        prev_out[f"e{p}"] = ema_prev_arr
+        prev_out[f"s{p}"] = sma_prev_arr
+
+    return cur_out, prev_out
+
+
 def prefilter_candidates(
     daily_data: Dict[str, pd.DataFrame],
     backtest_days: int = 504,
-    vol_mult_min: float = 1.1,
+    vol_mult_min: float = 1.15,
     ema_vol30_min: float = 10000.0,
-    pct_gain_min: float = 1.0,
+    pct_gain_min: float = 1.5,
     close_min: float = 1.0,
-    turnover_min: float = 1_000_000.0,
+    turnover_min: float = 2_000_000.0,
 ) -> Dict[str, pd.DataFrame]:
     """
-    Computes daily technical indicators, Moving Averages (EMA & SMA across standard
-    periods + prior-day values for crossover evaluation), and point-in-time Weekly
-    RSI(14) & Monthly RSI(14) using a wide capture floor so you can interactively
-    adjust, add, or pause filters directly in the web dashboard without re-fetching.
+    Computes daily technical indicators, Daily/Weekly/Monthly Moving Averages
+    (EMA & SMA across standard periods + prior-period values for crossover checks),
+    and point-in-time Weekly RSI(14) & Monthly RSI(14) using a wide capture floor
+    so you can interactively adjust, add, or pause filters directly in the web
+    dashboard without re-fetching.
     """
-    print("[3/5] Evaluating daily volume, % gain, liquidity, EMAs/SMAs, and 1W/1M RSI(14)...")
+    print("[3/5] Evaluating daily volume, % gain, liquidity, 1D/1W/1M MAs, and 1W/1M RSI(14)...")
     candidates: Dict[str, pd.DataFrame] = {}
 
-    for sym, df in daily_data.items():
-        df = df.sort_index().copy()
-        df["ema_vol_20"] = df["Volume"].ewm(span=20, adjust=False).mean()
-        df["ema_vol_30"] = df["Volume"].ewm(span=30, adjust=False).mean()
-        df["sma_vol_20"] = df["Volume"].rolling(20, min_periods=1).mean()
-        df["prev_close"] = df["Close"].shift(1).fillna(df["Close"])
-        df["pct_chg"] = ((df["Close"] - df["prev_close"]) / df["prev_close"].replace(0, np.nan) * 100.0).fillna(0.0)
-        df["vol_mult"] = (df["Volume"] / df["ema_vol_20"].replace(0, np.nan)).fillna(0.0)
-        df["rsi_14_w"] = _compute_point_in_time_mtf_rsi(df["Close"], freq="W-FRI", period=14)
-        df["rsi_14_m"] = _compute_point_in_time_mtf_rsi(df["Close"], freq="M", period=14)
+    for sym, raw_df in daily_data.items():
+        try:
+            df = raw_df.sort_index().copy()
+            df["ema_vol_20"] = df["Volume"].ewm(span=20, adjust=False).mean()
+            df["ema_vol_30"] = df["Volume"].ewm(span=30, adjust=False).mean()
+            df["sma_vol_20"] = df["Volume"].rolling(20, min_periods=1).mean()
+            df["prev_close"] = df["Close"].shift(1).fillna(df["Close"])
+            df["pct_chg"] = ((df["Close"] - df["prev_close"]) / df["prev_close"].replace(0, np.nan) * 100.0).fillna(0.0)
+            df["vol_mult"] = (df["Volume"] / df["ema_vol_20"].replace(0, np.nan)).fillna(0.0)
+            df["rsi_14_w"] = _compute_point_in_time_mtf_rsi(df["Close"], freq="W-FRI", period=14)
+            df["rsi_14_m"] = _compute_point_in_time_mtf_rsi(df["Close"], freq="M", period=14)
 
-        # Compute full-history EMA & SMA series + 1-day shifted values for true crossover checks
-        for p in MA_PERIODS:
-            ema_series = df["Close"].ewm(span=p, adjust=False).mean()
-            sma_series = df["Close"].rolling(p, min_periods=1).mean()
-            df[f"ema_{p}"] = ema_series
-            df[f"sma_{p}"] = sma_series
-            df[f"prev_ema_{p}"] = ema_series.shift(1).fillna(ema_series)
-            df[f"prev_sma_{p}"] = sma_series.shift(1).fillna(sma_series)
+            # Compute full-history Daily (1D) EMA & SMA series + 1-day shifted values
+            for p in MA_PERIODS:
+                ema_series = df["Close"].ewm(span=p, adjust=False).mean()
+                sma_series = df["Close"].rolling(p, min_periods=1).mean()
+                df[f"ema_{p}"] = ema_series
+                df[f"sma_{p}"] = sma_series
+                df[f"prev_ema_{p}"] = ema_series.shift(1).fillna(ema_series)
+                df[f"prev_sma_{p}"] = sma_series.shift(1).fillna(sma_series)
 
-        # Typical price proxy before 5-minute intraday VWAP refinement
-        df["vwap"] = (df["High"] + df["Low"] + df["Close"]) / 3.0
-        df["ema_vwap_20"] = df["vwap"].ewm(span=20, adjust=False).mean()
-        df["turnover_day"] = (df["vwap"] * df["Volume"]).fillna(0.0)
-        df["turnover_20d"] = (df["ema_vwap_20"] * df["sma_vol_20"]).fillna(df["turnover_day"])
+            # Compute point-in-time Weekly (1W) and Monthly (1M) EMA & SMA series
+            w_cur, w_prev = _compute_point_in_time_mtf_mas(df["Close"], freq="W-FRI", periods=MA_PERIODS)
+            m_cur, m_prev = _compute_point_in_time_mtf_mas(df["Close"], freq="M", periods=MA_PERIODS)
+            df["w_prev_close"] = w_prev["close"]
+            df["m_prev_close"] = m_prev["close"]
+            for p in MA_PERIODS:
+                df[f"w_ema_{p}"] = w_cur[f"e{p}"]
+                df[f"w_sma_{p}"] = w_cur[f"s{p}"]
+                df[f"w_prev_ema_{p}"] = w_prev[f"e{p}"]
+                df[f"w_prev_sma_{p}"] = w_prev[f"s{p}"]
+                df[f"m_ema_{p}"] = m_cur[f"e{p}"]
+                df[f"m_sma_{p}"] = m_cur[f"s{p}"]
+                df[f"m_prev_ema_{p}"] = m_prev[f"e{p}"]
+                df[f"m_prev_sma_{p}"] = m_prev[f"s{p}"]
 
-        window = df.iloc[-backtest_days:].copy()
-        cond = (
-            (window["vol_mult"] >= vol_mult_min)
-            & (window["ema_vol_30"] >= ema_vol30_min)
-            & (window["pct_chg"] >= pct_gain_min)
-            & (window["Close"] > close_min)
-            & ((window["turnover_day"] >= turnover_min) | (window["turnover_20d"] >= turnover_min))
-        )
+            df["tp"] = (df["High"] + df["Low"] + df["Close"]) / 3.0
+            df["vwap"] = df["tp"]
+            df["ema_vwap_20"] = df["vwap"].ewm(span=20, adjust=False).mean()
+            df["turnover_day"] = df["vwap"] * df["Volume"]
+            df["turnover_20d"] = df["ema_vwap_20"] * df["sma_vol_20"]
 
-        if cond.any():
-            window["pre_pass"] = cond
-            candidates[sym] = window
+            df = df.tail(backtest_days).copy()
+            df["pre_pass"] = (
+                (df["vol_mult"] >= vol_mult_min)
+                & (df["ema_vol_30"] >= ema_vol30_min)
+                & (df["pct_chg"] >= pct_gain_min)
+                & (df["Close"] > close_min)
+                & ((df["turnover_day"] >= turnover_min) | (df["turnover_20d"] >= turnover_min))
+            )
+            if df["pre_pass"].any():
+                candidates[sym] = df
+        except Exception:
+            continue
 
-    print(f"      {len(candidates):,} candidate tickers passed technical/liquidity pre-filter.")
+    print(f"      {len(candidates):,} symbols passed pre-filter across last {backtest_days} trading days.")
     return candidates
 
 
@@ -562,88 +675,53 @@ def fetch_fundamentals_and_true_intraday_vwap(
     min_mkt_cap_m: float = 150.0,
 ) -> Tuple[Dict[str, dict], Dict[str, Dict[str, float]]]:
     """
-    1. Fetches Market Cap (> $150M capture floor) and GICS Sector via authenticated
-       Yahoo batch quote requests (with automatic crumb refresh & retry), avoiding
-       per-ticker quoteSummary HTTP 401 crumb failures.
-    2. Downloads 5-minute intraday bars (last 60 trading days) for qualifying
-       stocks to compute TRUE intraday VWAP = sum(TypicalPrice * Vol) / sum(Vol).
+    Fetches Market Cap and GICS Sector via authenticated batch quote requests
+    (with fast_info fallback for any unresolved OTC tickers) and computes true
+    intraday VWAP from 5-minute bars across the last 60 trading days.
     """
-    print(f"[4/5] Checking Market Cap > ${min_mkt_cap_m:.0f}M & Sector metadata...")
+    cand_syms = list(candidates.keys())
+    print(f"[4/5] Fetching Market Cap & Sector metadata for {len(cand_syms):,} pre-filtered symbols...")
     qualified_meta: Dict[str, dict] = {}
-    syms = list(candidates.keys())
-    if not syms:
+    if not cand_syms:
         return qualified_meta, {}
 
-    yahoo_auth = YahooCrumbSession()
-    crumb_ok = yahoo_auth.refresh()
-    if crumb_ok:
-        print("      Authenticated Yahoo Finance session & crumb acquired.")
-    else:
-        print("      Warning: Could not pre-fetch Yahoo crumb; will retry during batch requests.")
+    yf_session = YahooCrumbSession()
+    yf_session.refresh()
+    resolved_quotes: Dict[str, dict] = {}
 
-    # Batch fetch marketCap + sector in chunks of 100 symbols (100x fewer API calls)
-    meta_batch_size = 100
-    unresolved_syms: List[str] = []
-
-    for b_idx in range(math.ceil(len(syms) / meta_batch_size)):
-        chunk = syms[b_idx * meta_batch_size : (b_idx + 1) * meta_batch_size]
-        payload = yahoo_auth.get_json(
-            "https://query2.finance.yahoo.com/v7/finance/quote",
-            params={
-                "symbols": ",".join(chunk),
-                "fields": "symbol,marketCap,sector,industry",
-            },
-            max_retries=4,
+    batch_size = 100
+    for b_idx in range(math.ceil(len(cand_syms) / batch_size)):
+        chunk = cand_syms[b_idx * batch_size : (b_idx + 1) * batch_size]
+        payload = yf_session.get_json(
+            "https://query1.finance.yahoo.com/v7/finance/quote",
+            params={"symbols": ",".join(chunk)},
         )
-
-        results = (payload or {}).get("quoteResponse", {}).get("result", [])
-        if not results:
-            unresolved_syms.extend(chunk)
-            time.sleep(0.6)
-            continue
-
-        seen_in_batch = set()
+        results = (payload or {}).get("quoteResponse", {}).get("result", []) or []
         for item in results:
-            sym = item.get("symbol")
-            if not sym:
-                continue
-            seen_in_batch.add(sym)
-            mkt_cap = item.get("marketCap")
-            if not mkt_cap or (float(mkt_cap) / 1_000_000.0) <= min_mkt_cap_m:
-                continue
+            sym = str(item.get("symbol", "")).upper()
+            if sym:
+                resolved_quotes[sym] = item
+        time.sleep(0.35)
 
-            raw_sector = item.get("sector") or "Technology"
-            mapped_sector = SECTOR_MAP.get(raw_sector, "technology")
-            qualified_meta[sym] = {
-                "mktCapM": _safe_float(float(mkt_cap) / 1_000_000.0, digits=1, default=0.0),
-                "sector": mapped_sector,
-            }
+    for sym in cand_syms:
+        q_item = resolved_quotes.get(sym, {})
+        raw_cap = q_item.get("marketCap")
+        raw_sector = q_item.get("sector") or ""
 
-        for sym in chunk:
-            if sym not in seen_in_batch:
-                unresolved_syms.append(sym)
-
-        time.sleep(0.5)
-
-    # Fallback via fast_info for any symbols not returned by batch quote
-    if unresolved_syms:
-        print(f"      Checking fast_info fallback for {len(unresolved_syms)} remaining symbols...")
-        for sym in unresolved_syms:
+        if raw_cap is None:
             try:
-                tk = yf.Ticker(sym)
-                finfo = tk.fast_info
-                mkt_cap = getattr(finfo, "market_cap", None)
-                if mkt_cap is None and isinstance(finfo, dict):
-                    mkt_cap = finfo.get("market_cap")
-                if not mkt_cap or (float(mkt_cap) / 1_000_000.0) <= min_mkt_cap_m:
-                    continue
-
-                qualified_meta[sym] = {
-                    "mktCapM": _safe_float(float(mkt_cap) / 1_000_000.0, digits=1, default=0.0),
-                    "sector": "technology",
-                }
+                fi = yf.Ticker(sym).fast_info
+                raw_cap = getattr(fi, "market_cap", None) if fi is not None else None
             except Exception:
-                continue
+                raw_cap = None
+
+        mkt_cap_m = _safe_float((float(raw_cap) / 1_000_000.0) if raw_cap else 0.0, digits=1, default=0.0)
+        if mkt_cap_m > min_mkt_cap_m:
+            sector_key = SECTOR_MAP.get(str(raw_sector).strip(), "technology")
+            qualified_meta[sym] = {
+                "mktCapM": mkt_cap_m,
+                "sector": sector_key,
+            }
 
     print(f"      {len(qualified_meta):,} stocks passed Market Cap > ${min_mkt_cap_m:.0f}M.")
 
@@ -709,12 +787,13 @@ def build_json_payload(
     candidates: Dict[str, pd.DataFrame],
     qualified_meta: Dict[str, dict],
     true_vwap_map: Dict[str, Dict[str, float]],
-    turnover_min: float = 1_000_000.0,
+    turnover_min: float = 2_000_000.0,
     capture_floor: Optional[dict] = None,
 ) -> dict:
     """
     Assembles the final JSON structure consumed by us_backtest_screener.html,
-    safely sanitizing any NaN/Inf turnover or indicator values before serialization.
+    encoding Daily/Weekly/Monthly Moving Averages as compact numeric arrays
+    so the 2-year file stays well below GitHub's 100 MB push limit.
     """
     name_lookup = dict(zip(universe["Symbol"], universe["CleanName"]))
     exch_lookup = dict(zip(universe["Symbol"], universe["Exchange"]))
@@ -773,14 +852,31 @@ def build_json_payload(
             avg_turnover_20d = _safe_int(row["final_turnover_20d"], default=day_turnover)
             close_val = _safe_float(row["Close"], digits=2, default=0.0)
             prev_close_val = _safe_float(row.get("prev_close", close_val), digits=2, default=close_val)
+            w_prev_close_val = _safe_float(row.get("w_prev_close", prev_close_val), digits=2, default=prev_close_val)
+            m_prev_close_val = _safe_float(row.get("m_prev_close", prev_close_val), digits=2, default=prev_close_val)
 
-            ma_cur: Dict[str, float] = {}
-            ma_prev: Dict[str, float] = {"close": prev_close_val}
-            for p in MA_PERIODS:
-                ma_cur[f"e{p}"] = _safe_float(row.get(f"ema_{p}", close_val), digits=2, default=close_val)
-                ma_cur[f"s{p}"] = _safe_float(row.get(f"sma_{p}", close_val), digits=2, default=close_val)
-                ma_prev[f"e{p}"] = _safe_float(row.get(f"prev_ema_{p}", prev_close_val), digits=2, default=prev_close_val)
-                ma_prev[f"s{p}"] = _safe_float(row.get(f"prev_sma_{p}", prev_close_val), digits=2, default=prev_close_val)
+            # Pack [ema_5..200, sma_5..200, prevClose, prev_ema_5..200, prev_sma_5..200]
+            m1d = (
+                [_safe_float(row.get(f"ema_{p}", close_val), digits=2, default=close_val) for p in MA_PERIODS]
+                + [_safe_float(row.get(f"sma_{p}", close_val), digits=2, default=close_val) for p in MA_PERIODS]
+                + [prev_close_val]
+                + [_safe_float(row.get(f"prev_ema_{p}", prev_close_val), digits=2, default=prev_close_val) for p in MA_PERIODS]
+                + [_safe_float(row.get(f"prev_sma_{p}", prev_close_val), digits=2, default=prev_close_val) for p in MA_PERIODS]
+            )
+            m1w = (
+                [_safe_float(row.get(f"w_ema_{p}", close_val), digits=2, default=close_val) for p in MA_PERIODS]
+                + [_safe_float(row.get(f"w_sma_{p}", close_val), digits=2, default=close_val) for p in MA_PERIODS]
+                + [w_prev_close_val]
+                + [_safe_float(row.get(f"w_prev_ema_{p}", w_prev_close_val), digits=2, default=w_prev_close_val) for p in MA_PERIODS]
+                + [_safe_float(row.get(f"w_prev_sma_{p}", w_prev_close_val), digits=2, default=w_prev_close_val) for p in MA_PERIODS]
+            )
+            m1m = (
+                [_safe_float(row.get(f"m_ema_{p}", close_val), digits=2, default=close_val) for p in MA_PERIODS]
+                + [_safe_float(row.get(f"m_sma_{p}", close_val), digits=2, default=close_val) for p in MA_PERIODS]
+                + [m_prev_close_val]
+                + [_safe_float(row.get(f"m_prev_ema_{p}", m_prev_close_val), digits=2, default=m_prev_close_val) for p in MA_PERIODS]
+                + [_safe_float(row.get(f"m_prev_sma_{p}", m_prev_close_val), digits=2, default=m_prev_close_val) for p in MA_PERIODS]
+            )
 
             history_by_date[d_str].append(
                 {
@@ -799,8 +895,9 @@ def build_json_payload(
                     "turnover20d": avg_turnover_20d,
                     "rsi14W": _safe_float(row.get("rsi_14_w", 50.0), digits=1, default=50.0),
                     "rsi14M": _safe_float(row.get("rsi_14_m", 50.0), digits=1, default=50.0),
-                    "ma": ma_cur,
-                    "prevMa": ma_prev,
+                    "m1d": m1d,
+                    "m1w": m1w,
+                    "m1m": m1m,
                 }
             )
 
@@ -836,8 +933,8 @@ def build_json_payload(
     latest_date_str = history_list[-1]["date"] if history_list else datetime.now().strftime("%Y-%m-%d")
     floor_meta = capture_floor or {
         "minTurnoverM": round(turnover_min / 1_000_000.0, 2),
-        "minGain": 1.0,
-        "volMult": 1.1,
+        "minGain": 1.5,
+        "volMult": 1.15,
         "minEmaVol": 10000.0,
         "minPrice": 1.0,
         "minMktCapM": 150.0,
@@ -848,6 +945,7 @@ def build_json_payload(
         "backtestDays": len(history_list),
         "universe": "All US (NYSE, NASDAQ, AMEX, CBOE, OTC & ADRs)",
         "source": "Yahoo Finance EOD + 5m Intraday VWAP",
+        "maPeriods": list(MA_PERIODS),
         "captureFloor": floor_meta,
         "history": history_list,
         "candles": candles_dict,
@@ -859,9 +957,9 @@ def main() -> None:
     parser.add_argument("--output", default="us_eod_data.json", help="Output JSON path (default: us_eod_data.json)")
     parser.add_argument("--days", type=int, default=504, help="Backtest history trading days (default: 504 = 2 years)")
     parser.add_argument("--max-symbols", type=int, default=0, help="Optional symbol limit for quick testing (0 = all)")
-    parser.add_argument("--min-turnover", type=float, default=1.0, help="Min VWAP turnover in $M (default: 1.0)")
-    parser.add_argument("--min-gain", type=float, default=1.0, help="Min daily %% gain (default: 1.0)")
-    parser.add_argument("--min-vol-mult", type=float, default=1.1, help="Min volume multiplier vs 20d EMA (default: 1.1)")
+    parser.add_argument("--min-turnover", type=float, default=2.0, help="Min VWAP turnover in $M (default: 2.0)")
+    parser.add_argument("--min-gain", type=float, default=1.5, help="Min daily %% gain (default: 1.5)")
+    parser.add_argument("--min-vol-mult", type=float, default=1.15, help="Min volume multiplier vs 20d EMA (default: 1.15)")
     parser.add_argument("--min-ema-vol", type=float, default=10000.0, help="Min 30-day EMA volume (default: 10000)")
     parser.add_argument("--min-price", type=float, default=1.0, help="Min closing price in USD (default: 1.0)")
     parser.add_argument("--min-mkt-cap", type=float, default=150.0, help="Min market cap in $M (default: 150.0)")
@@ -901,16 +999,26 @@ def main() -> None:
         capture_floor=capture_floor,
     )
 
-    with open(args.output, "w", encoding="utf-8") as f:
-        json.dump(payload, f, separators=(",", ":"))
+    # Safety guard: keep us_eod_data.json safely under GitHub's 100 MB push limit
+    max_bytes = 85 * 1024 * 1024
+    serialized = json.dumps(payload, separators=(",", ":"))
+    while len(serialized.encode("utf-8")) > max_bytes and len(payload["history"]) > 63:
+        drop_n = max(10, int(len(payload["history"]) * 0.1))
+        payload["history"] = payload["history"][drop_n:]
+        payload["backtestDays"] = len(payload["history"])
+        serialized = json.dumps(payload, separators=(",", ":"))
 
+    with open(args.output, "w", encoding="utf-8") as f:
+        f.write(serialized)
+
+    size_mb = len(serialized.encode("utf-8")) / (1024.0 * 1024.0)
     latest_count = len(payload["history"][-1]["stocks"]) if payload["history"] else 0
     print("\n========================================================")
     print(f"SUCCESS! Saved real US EOD backtest data to: {args.output}")
     print(f"Latest Session Date : {payload['latestTradingDate']}")
     print(f"Latest Matches      : {latest_count} stocks")
     print(f"Total Backtest Days : {len(payload['history'])} trading days")
-    print("Open us_backtest_screener.html and click 'Load Latest EOD'!")
+    print(f"Output JSON Size    : {size_mb:.2f} MB")
     print("========================================================")
 
 
