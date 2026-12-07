@@ -1256,7 +1256,7 @@
 
       const lhsCur = getStockMaValue(stock, rule.lhs, tf, false);
       const rhsCur = getStockMaValue(stock, rule.rhs, tf, false);
-      if (lhsCur === null || rhsCur === null) return true;
+      if (lhsCur === null || rhsCur === null) return false;
 
       const op = rule.op || 'gt';
       if (op === 'gt') return lhsCur > rhsCur;
@@ -2040,11 +2040,14 @@
         const rsiText = (typeof stock.rsi14W === 'number' && typeof stock.rsi14M === 'number')
           ? ` • RSI(14) 1W: ${stock.rsi14W.toFixed(1)} | 1M: ${stock.rsi14M.toFixed(1)}`
           : '';
-        const e20Val = getStockMaValue(stock, 'e20', '1D', false);
+        const e21Val = getStockMaValue(stock, 'e21', '1D', false);
         const e50Val = getStockMaValue(stock, 'e50', '1D', false);
-        const maText = (typeof e20Val === 'number' && typeof e50Val === 'number')
-          ? ` • EMA20: $${e20Val.toFixed(2)} | EMA50: $${e50Val.toFixed(2)}`
-          : '';
+        const e200Val = getStockMaValue(stock, 'e200', '1D', false);
+        const maParts = [];
+        if (typeof e21Val === 'number') maParts.push(`EMA21: $${e21Val.toFixed(2)}`);
+        if (typeof e50Val === 'number') maParts.push(`EMA50: $${e50Val.toFixed(2)}`);
+        if (typeof e200Val === 'number') maParts.push(`EMA200: $${e200Val.toFixed(2)}`);
+        const maText = maParts.length ? ` • ${maParts.join(' | ')}` : '';
         subEl.textContent = `Session Date: ${formatDisplayDate(state.selectedDate)} • ${stock.exchange || 'NASDAQ'} • Market Cap: ${formatCompactDollar((stock.mktCapM || 0) * 1000000)}${rsiText}${maText}`;
       }
 
