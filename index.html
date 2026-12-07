@@ -91,8 +91,8 @@
     <!-- ========================================================= -->
     <!-- 1. SCAN CONDITION BUILDER CARD (CLEAN VISUAL PILLS)       -->
     <!-- ========================================================= -->
-    <section id="scanFilterSection" class="bg-white rounded-xl border border-slate-200/90 shadow-xs overflow-hidden">
-      <div class="px-4 sm:px-5 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
+    <section id="scanFilterSection" class="bg-white rounded-xl border border-slate-200/90 shadow-xs">
+      <div class="px-4 sm:px-5 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 rounded-t-xl">
         <div class="flex items-center gap-2">
           <h1 class="text-sm font-bold text-slate-800">US High-Volume Intraday VWAP Breakout Scan</h1>
           <span id="activeRulesBadge" class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">8 of 8 Rules Active</span>
@@ -114,19 +114,53 @@
       </div>
 
       <!-- Visual Chartink-Style Condition Rows -->
-      <div class="p-4 sm:p-5 bg-[#fafbfe] space-y-2.5 text-xs">
-        <div class="flex flex-wrap items-center gap-1.5 text-slate-600 font-medium pb-1">
-          <span>Stock passes</span>
-          <span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-semibold">all</span>
-          <span>of the below filters in</span>
-          <select id="exchangeSegmentSelect" aria-label="US Exchange Segment"
-            class="px-2 py-0.5 rounded bg-indigo-100 hover:bg-indigo-200/80 text-indigo-800 font-semibold border border-indigo-200/80 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 cursor-pointer transition">
-            <option value="ALL" selected>All US Stocks (NYSE, NASDAQ, AMEX, CBOE, OTC &amp; ADRs)</option>
-            <option value="MAJOR">NYSE &amp; NASDAQ Only</option>
-            <option value="AMEX_CBOE">AMEX &amp; CBOE Only</option>
-            <option value="OTC">OTC &amp; ADRs (OTC) Only</option>
-          </select>
-          <span>segment:</span>
+      <div class="p-4 sm:p-5 bg-[#fafbfe] space-y-2.5 text-xs rounded-b-xl">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-1">
+          <div class="flex flex-wrap items-center gap-1.5 text-slate-600 font-medium">
+            <span>Stock passes</span>
+            <span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-semibold">all</span>
+            <span>of the below filters in</span>
+            <select id="exchangeSegmentSelect" aria-label="US Exchange Segment"
+              class="px-2 py-0.5 rounded bg-indigo-100 hover:bg-indigo-200/80 text-indigo-800 font-semibold border border-indigo-200/80 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 cursor-pointer transition">
+              <option value="ALL" selected>All US Stocks (NYSE, NASDAQ, AMEX, CBOE, OTC &amp; ADRs)</option>
+              <option value="MAJOR">NYSE &amp; NASDAQ Only</option>
+              <option value="AMEX_CBOE">AMEX &amp; CBOE Only</option>
+              <option value="OTC">OTC &amp; ADRs (OTC) Only</option>
+            </select>
+            <span>segment:</span>
+          </div>
+
+          <!-- + Add Filter Dropdown Menu -->
+          <div class="relative" id="addFilterDropdownWrapper">
+            <button type="button" id="addFilterDropdownBtn"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 shadow-2xs transition cursor-pointer">
+              <svg class="w-3.5 h-3.5 text-blue-600" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+              </svg>
+              <span>Add Filter</span>
+              <svg class="w-3 h-3 text-blue-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+              </svg>
+            </button>
+
+            <div id="addFilterDropdownMenu" class="hidden absolute right-0 top-full mt-1.5 w-80 bg-white rounded-xl border border-slate-200 shadow-xl py-1.5 z-40 text-xs">
+              <div class="px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Additional Technical Filters
+              </div>
+              <button type="button" data-add-filter-type="ma"
+                class="w-full text-left px-3.5 py-2.5 hover:bg-blue-50/80 transition flex items-start gap-2.5 cursor-pointer">
+                <span class="w-6 h-6 rounded-md bg-sky-100 text-sky-700 font-bold flex items-center justify-center shrink-0 mt-0.5 text-[11px]">MA</span>
+                <div>
+                  <div class="font-semibold text-slate-800">Moving Average (EMA / SMA)</div>
+                  <div class="text-[11px] text-slate-500 mt-0.5">Price vs EMA/SMA, EMA vs SMA, or Crossover (5–200)</div>
+                </div>
+              </button>
+              <div class="my-1 border-t border-slate-100"></div>
+              <div class="px-3.5 py-1 text-[10px] text-slate-400">
+                Added rules stay active automatically even after restarting your PC.
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
@@ -281,11 +315,14 @@
           </div>
         </div>
 
+        <!-- Dynamically Added Custom Filters Container (e.g. Moving Averages EMA/SMA) -->
+        <div id="customFiltersContainer" class="hidden grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-0.5"></div>
+
         <!-- Live Interactive Filter Status -->
         <div class="pt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
           <span class="inline-flex items-center gap-1.5">
             <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-            <span>Live filter active &mdash; editing or pausing any rule above updates results &amp; chart immediately.</span>
+            <span>Live filter active &mdash; settings auto-save in your browser and stay active across PC restarts.</span>
           </span>
           <span id="captureFloorWarning" class="hidden inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-medium">
             <svg class="w-3.5 h-3.5 text-amber-600 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -686,6 +723,30 @@
 
     const SECTOR_COLOR_MAP = Object.fromEntries(GICS_SECTORS.map(s => [s.key, s.color]));
 
+    const MA_PERIOD_LIST = [5, 9, 10, 20, 21, 50, 100, 150, 200];
+
+    const MA_LHS_OPTIONS = [
+      { value: 'close', label: 'Price (Close)' },
+      ...MA_PERIOD_LIST.map(p => ({ value: `e${p}`, label: `EMA ${p}` })),
+      ...MA_PERIOD_LIST.map(p => ({ value: `s${p}`, label: `SMA ${p}` }))
+    ];
+
+    const MA_RHS_OPTIONS = [
+      ...MA_PERIOD_LIST.map(p => ({ value: `e${p}`, label: `EMA ${p}` })),
+      ...MA_PERIOD_LIST.map(p => ({ value: `s${p}`, label: `SMA ${p}` }))
+    ];
+
+    const MA_OPERATORS = [
+      { value: 'gt', label: 'is Above (>)' },
+      { value: 'gte', label: 'is Above or Equal (>=)' },
+      { value: 'lt', label: 'is Below (<)' },
+      { value: 'lte', label: 'is Below or Equal (<=)' },
+      { value: 'cross_above', label: 'Crosses Above (↑)' },
+      { value: 'cross_below', label: 'Crosses Below (↓)' }
+    ];
+
+    const STORAGE_KEY = 'kokotrades_us_screener_prefs_v1';
+
     // =========================================================================
     // 2. REALISTIC US COMMON STOCK UNIVERSE (NYSE & NASDAQ, >$300M MKT CAP)
     // =========================================================================
@@ -765,7 +826,7 @@
     ];
 
     // =========================================================================
-    // 3. DETERMINISTIC BACKTEST ENGINE (252 TRADING DAYS)
+    // 3. DETERMINISTIC BACKTEST ENGINE (504 TRADING DAYS)
     // =========================================================================
     function seededRandom(seed) {
       let s = seed % 2147483647;
@@ -776,10 +837,26 @@
       };
     }
 
+    function buildSyntheticMaSnapshot(close, pctChange, rand) {
+      const prevClose = +(close / (1 + (pctChange || 3) / 100)).toFixed(2);
+      const ma = {};
+      const prevMa = { close: prevClose };
+      MA_PERIOD_LIST.forEach(p => {
+        const discount = Math.min(0.28, Math.log10(p + 1) * 0.085 + (rand() - 0.35) * 0.04);
+        const eVal = +(close * (1 - discount)).toFixed(2);
+        const sVal = +(close * (1 - discount * 1.04)).toFixed(2);
+        ma[`e${p}`] = eVal;
+        ma[`s${p}`] = sVal;
+        prevMa[`e${p}`] = +(eVal * (0.994 + rand() * 0.008)).toFixed(2);
+        prevMa[`s${p}`] = +(sVal * (0.994 + rand() * 0.008)).toFixed(2);
+      });
+      return { ma, prevMa };
+    }
+
     function generateRawTradingHistory(totalDays = 504) {
       const rand = seededRandom(20261121);
       const history = [];
-      const endDate = new Date(2026, 10, 20);
+      const endDate = new Date(2026, 11, 4);
       const tradingDates = [];
       let cursor = new Date(endDate);
 
@@ -815,6 +892,7 @@
           const turnover = Math.round(intradayVwap * volume);
           const rsi14W = +(36 + rand() * 42).toFixed(1);
           const rsi14M = +(38 + rand() * 38).toFixed(1);
+          const { ma, prevMa } = buildSyntheticMaSnapshot(close, pctChange, rand);
 
           dailyStocks.push({
             symbol: base.symbol,
@@ -830,7 +908,9 @@
             mktCapM: base.mktCapM,
             turnover,
             rsi14W,
-            rsi14M
+            rsi14M,
+            ma,
+            prevMa
           });
         }
 
@@ -843,6 +923,8 @@
           const emaVol30 = Math.round(45000 + rand() * 650000);
           const volume = Math.round(emaVol30 * volMult);
           const intradayVwap = +(close * 0.992).toFixed(2);
+          const { ma, prevMa } = buildSyntheticMaSnapshot(close, pctChange, rand);
+
           dailyStocks.push({
             symbol: `${template.symbol.slice(0, 3)}${String.fromCharCode(65 + (extraIdx % 26))}`,
             name: `${template.name.split(' ')[0]} Holdings Group`,
@@ -857,7 +939,9 @@
             mktCapM: Math.round(350 + rand() * 4500),
             turnover: Math.round(intradayVwap * volume),
             rsi14W: +(40 + rand() * 36).toFixed(1),
-            rsi14M: +(41 + rand() * 34).toFixed(1)
+            rsi14M: +(41 + rand() * 34).toFixed(1),
+            ma,
+            prevMa
           });
           extraIdx++;
         }
@@ -869,26 +953,30 @@
     }
 
     // =========================================================================
-    // 4. APPLICATION STATE
+    // 4. APPLICATION STATE & PERSISTENT PREFERENCES (ACROSS PC RESTARTS)
     // =========================================================================
     let rawHistory = generateRawTradingHistory(504);
 
+    const DEFAULT_FILTERS = {
+      volMult: 1.5,
+      minEmaVol: 15000,
+      minGain: 3.0,
+      minPrice: 2.0,
+      minMktCap: 300,
+      minTurnoverM: 5.0,
+      minRsiW: 40,
+      minRsiM: 40
+    };
+
     const state = {
       exchangeSegment: 'ALL',
-      filters: {
-        volMult: 1.5,
-        minEmaVol: 15000,
-        minGain: 3.0,
-        minPrice: 2.0,
-        minMktCap: 300,
-        minTurnoverM: 5.0,
-        minRsiW: 40,
-        minRsiM: 40
-      },
+      filters: { ...DEFAULT_FILTERS },
       pausedFilters: new Set(),
+      customFilters: [],
       captureFloor: null,
       isLegacyFloor: false,
       missingRsiInJson: false,
+      missingMaInJson: false,
       filteredHistory: [],
       selectedDate: '',
       activeSectors: new Set(GICS_SECTORS.map(s => s.key)),
@@ -897,7 +985,7 @@
       searchQuery: '',
       currentPage: 1,
       perPage: 20,
-      timeframeDays: 504,
+      timeframeDays: 189,
       viewMode: 'bars',
       zoomEnabled: true,
       zoomPercent: 100,
@@ -906,6 +994,63 @@
       modalCopyStocks: [],
       modalCopyFormat: 'comma'
     };
+
+    function saveFilterPreferences() {
+      try {
+        const payload = {
+          exchangeSegment: state.exchangeSegment,
+          filters: state.filters,
+          pausedFilters: Array.from(state.pausedFilters),
+          customFilters: state.customFilters
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      } catch (e) {
+        // Ignore storage quota / private-browsing errors
+      }
+    }
+
+    function loadSavedFilterPreferences() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return;
+        const saved = JSON.parse(raw);
+        if (!saved || typeof saved !== 'object') return;
+
+        if (typeof saved.exchangeSegment === 'string') {
+          state.exchangeSegment = saved.exchangeSegment;
+          const segSel = document.getElementById('exchangeSegmentSelect');
+          if (segSel) segSel.value = saved.exchangeSegment;
+        }
+
+        if (saved.filters && typeof saved.filters === 'object') {
+          Object.keys(DEFAULT_FILTERS).forEach(k => {
+            if (typeof saved.filters[k] === 'number' && !Number.isNaN(saved.filters[k])) {
+              state.filters[k] = saved.filters[k];
+            }
+          });
+        }
+
+        if (Array.isArray(saved.pausedFilters)) {
+          state.pausedFilters = new Set(saved.pausedFilters.filter(x => typeof x === 'string'));
+        }
+
+        if (Array.isArray(saved.customFilters)) {
+          state.customFilters = saved.customFilters.filter(
+            cf => cf && typeof cf.id === 'string' && cf.type === 'ma'
+          );
+        }
+
+        // Sync restored numeric values back into the 8 input boxes
+        Object.entries(FILTER_INPUT_MAP).forEach(([key, inputId]) => {
+          const inp = document.getElementById(inputId);
+          if (inp && typeof state.filters[key] === 'number') {
+            inp.value = String(state.filters[key]);
+          }
+        });
+      } catch (e) {
+        // Ignore malformed localStorage payload
+      }
+    }
 
     // =========================================================================
     // 5. FORMATTING, CLIPBOARD & FILTER ENGINE
@@ -1018,10 +1163,50 @@
       return true;
     }
 
+    function getStockMaValue(stock, key, usePrev = false) {
+      if (usePrev) {
+        const prev = stock.prevMa;
+        if (!prev || typeof prev !== 'object') return null;
+        if (key === 'close') return typeof prev.close === 'number' ? prev.close : null;
+        return typeof prev[key] === 'number' ? prev[key] : null;
+      }
+      if (key === 'close') return typeof stock.price === 'number' ? stock.price : null;
+      const cur = stock.ma;
+      if (!cur || typeof cur !== 'object') return null;
+      return typeof cur[key] === 'number' ? cur[key] : null;
+    }
+
+    function evaluateMovingAverageRule(stock, rule) {
+      // If loaded JSON predates Moving Average export, allow row through while showing warning banner
+      if (!stock.ma || typeof stock.ma !== 'object') return true;
+
+      const lhsCur = getStockMaValue(stock, rule.lhs, false);
+      const rhsCur = getStockMaValue(stock, rule.rhs, false);
+      if (lhsCur === null || rhsCur === null) return true;
+
+      const op = rule.op || 'gt';
+      if (op === 'gt') return lhsCur > rhsCur;
+      if (op === 'gte') return lhsCur >= rhsCur;
+      if (op === 'lt') return lhsCur < rhsCur;
+      if (op === 'lte') return lhsCur <= rhsCur;
+
+      if (op === 'cross_above' || op === 'cross_below') {
+        const lhsPrev = getStockMaValue(stock, rule.lhs, true);
+        const rhsPrev = getStockMaValue(stock, rule.rhs, true);
+        if (lhsPrev === null || rhsPrev === null) return false;
+        if (op === 'cross_above') {
+          return lhsCur > rhsCur && lhsPrev <= rhsPrev;
+        }
+        return lhsCur < rhsCur && lhsPrev >= rhsPrev;
+      }
+      return true;
+    }
+
     function applyScanFilters() {
       const { volMult, minEmaVol, minGain, minPrice, minMktCap, minTurnoverM, minRsiW, minRsiM } = state.filters;
       const paused = state.pausedFilters;
       const minTurnoverDollars = minTurnoverM * 1000000;
+      const activeCustomRules = state.customFilters.filter(cf => !paused.has(cf.id));
 
       state.filteredHistory = rawHistory.map(dayEntry => {
         const matched = (dayEntry.stocks || []).filter(st => {
@@ -1038,6 +1223,13 @@
           }
           if (!paused.has('minRsiW') && typeof st.rsi14W === 'number' && st.rsi14W < minRsiW) return false;
           if (!paused.has('minRsiM') && typeof st.rsi14M === 'number' && st.rsi14M < minRsiM) return false;
+
+          for (let i = 0; i < activeCustomRules.length; i++) {
+            const rule = activeCustomRules[i];
+            if (rule.type === 'ma' && !evaluateMovingAverageRule(st, rule)) {
+              return false;
+            }
+          }
           return true;
         });
         return { date: dayEntry.date, stocks: matched };
@@ -1110,6 +1302,15 @@
       const textEl = document.getElementById('captureFloorWarningText');
       if (!banner || !textEl) return;
 
+      const hasActiveMaFilter = state.customFilters.some(
+        cf => cf.type === 'ma' && !state.pausedFilters.has(cf.id)
+      );
+      if (state.missingMaInJson && hasActiveMaFilter) {
+        banner.classList.remove('hidden');
+        textEl.textContent = 'Loaded EOD JSON does not include EMA/SMA data yet. Update fetch_us_eod.py & re-run GitHub Actions once to activate Moving Average filtering.';
+        return;
+      }
+
       if (state.missingRsiInJson && (!state.pausedFilters.has('minRsiW') || !state.pausedFilters.has('minRsiM'))) {
         banner.classList.remove('hidden');
         textEl.textContent = 'Loaded EOD JSON does not include Weekly/Monthly RSI(14) yet. Update fetch_us_eod.py & re-run GitHub Actions once to activate RSI(14) 1W & 1M filtering.';
@@ -1165,7 +1366,7 @@
     }
 
     // =========================================================================
-    // 6. PAUSE / RESUME FILTER UI SYNC
+    // 6. CUSTOM MOVING AVERAGE BUILDER & PAUSE / RESUME UI SYNC
     // =========================================================================
     const PAUSE_ICON_SVG = `<svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path d="M5.75 3a.75.75 0 00-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 00.75-.75V3.75A.75.75 0 007.25 3h-1.5zm7 0a.75.75 0 00-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 00.75-.75V3.75a.75.75 0 00-.75-.75h-1.5z" /></svg>`;
     const PLAY_ICON_SVG = `<svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path d="M6.3 2.841A1.5 1.5 0 004 4.11V15.89a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z" /></svg>`;
@@ -1181,18 +1382,108 @@
       minRsiM: 'inputMinRsiM'
     };
 
+    function addCustomMovingAverageFilter(lhs = 'close', op = 'gt', rhs = 'e21') {
+      const id = `ma_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      state.customFilters.push({
+        id,
+        type: 'ma',
+        lhs,
+        op,
+        rhs
+      });
+      saveFilterPreferences();
+      state.currentPage = 1;
+      applyScanFilters();
+      updateCaptureFloorWarning();
+      renderAll();
+      showToast('Added Moving Average filter (auto-saved)');
+    }
+
+    function renderCustomFilters() {
+      const container = document.getElementById('customFiltersContainer');
+      if (!container) return;
+
+      if (!state.customFilters.length) {
+        container.innerHTML = '';
+        container.classList.add('hidden');
+        return;
+      }
+
+      container.classList.remove('hidden');
+      container.innerHTML = state.customFilters
+        .map(rule => {
+          const isPaused = state.pausedFilters.has(rule.id);
+          const cardClasses = isPaused
+            ? 'flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-dashed border-amber-300 bg-amber-50/40 shadow-2xs transition'
+            : 'flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-2 rounded-lg border border-sky-200/90 shadow-2xs transition';
+
+          const pauseBtnClasses = isPaused
+            ? 'w-6 h-6 rounded-md flex items-center justify-center border border-amber-300 bg-amber-100 text-amber-800 hover:bg-amber-200 transition cursor-pointer shrink-0'
+            : 'w-6 h-6 rounded-md flex items-center justify-center border border-slate-200 bg-slate-50 hover:bg-amber-50 hover:border-amber-300 text-slate-500 hover:text-amber-700 transition cursor-pointer shrink-0';
+
+          const selectDisabledAttr = isPaused ? 'disabled' : '';
+          const selectOpacityClass = isPaused ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer';
+
+          const lhsOptsHtml = MA_LHS_OPTIONS.map(
+            opt => `<option value="${opt.value}" ${rule.lhs === opt.value ? 'selected' : ''}>${opt.label}</option>`
+          ).join('');
+
+          const opOptsHtml = MA_OPERATORS.map(
+            opt => `<option value="${opt.value}" ${rule.op === opt.value ? 'selected' : ''}>${opt.label}</option>`
+          ).join('');
+
+          const rhsOptsHtml = MA_RHS_OPTIONS.map(
+            opt => `<option value="${opt.value}" ${rule.rhs === opt.value ? 'selected' : ''}>${opt.label}</option>`
+          ).join('');
+
+          return `
+            <div class="${cardClasses}" data-custom-card="${rule.id}">
+              <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                <button type="button" data-toggle-custom-pause="${rule.id}" title="${isPaused ? 'Resume this filter' : 'Pause this filter'}" class="${pauseBtnClasses}">
+                  ${isPaused ? PLAY_ICON_SVG : PAUSE_ICON_SVG}
+                </button>
+                <span class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200/70 font-semibold text-[11px] ${isPaused ? 'opacity-50' : ''}">MA</span>
+
+                <select data-custom-field="lhs" data-custom-id="${rule.id}" ${selectDisabledAttr}
+                  class="px-2 py-1 rounded font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200/70 border border-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500/30 ${selectOpacityClass}">
+                  ${lhsOptsHtml}
+                </select>
+
+                <select data-custom-field="op" data-custom-id="${rule.id}" ${selectDisabledAttr}
+                  class="px-2 py-1 rounded font-semibold text-sky-800 bg-sky-50/80 hover:bg-sky-100/80 border border-sky-200 focus:outline-none focus:ring-2 focus:ring-sky-500/30 ${selectOpacityClass}">
+                  ${opOptsHtml}
+                </select>
+
+                <select data-custom-field="rhs" data-custom-id="${rule.id}" ${selectDisabledAttr}
+                  class="px-2 py-1 rounded font-semibold text-blue-800 bg-blue-50/70 hover:bg-blue-100/70 border border-blue-200 focus:outline-none focus:ring-2 focus:ring-blue-500/30 ${selectOpacityClass}">
+                  ${rhsOptsHtml}
+                </select>
+              </div>
+
+              <button type="button" data-remove-custom-id="${rule.id}" title="Remove this filter"
+                class="w-6 h-6 rounded-md flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer shrink-0">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
     function syncFilterPauseUI() {
-      const totalRules = 8;
+      const totalRules = 8 + state.customFilters.length;
       const pausedCount = state.pausedFilters.size;
-      const activeCount = totalRules - pausedCount;
+      const activeCount = Math.max(0, totalRules - pausedCount);
 
       const badge = document.getElementById('activeRulesBadge');
       if (badge) {
         if (pausedCount === 0) {
-          badge.textContent = '8 of 8 Rules Active';
+          badge.textContent = `${totalRules} of ${totalRules} Rules Active`;
           badge.className = 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200';
         } else {
-          badge.textContent = `${activeCount} of 8 Active (${pausedCount} Paused)`;
+          badge.textContent = `${activeCount} of ${totalRules} Active (${pausedCount} Paused)`;
           badge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200';
         }
       }
@@ -1240,6 +1531,8 @@
           }
         }
       });
+
+      renderCustomFilters();
     }
 
     // =========================================================================
@@ -1665,7 +1958,10 @@
         const rsiText = (typeof stock.rsi14W === 'number' && typeof stock.rsi14M === 'number')
           ? ` • RSI(14) 1W: ${stock.rsi14W.toFixed(1)} | 1M: ${stock.rsi14M.toFixed(1)}`
           : '';
-        subEl.textContent = `Session Date: ${formatDisplayDate(state.selectedDate)} • ${stock.exchange || 'NASDAQ'} • Market Cap: ${formatCompactDollar((stock.mktCapM || 0) * 1000000)}${rsiText}`;
+        const maText = (stock.ma && typeof stock.ma.e20 === 'number' && typeof stock.ma.e50 === 'number')
+          ? ` • EMA20: $${stock.ma.e20.toFixed(2)} | EMA50: $${stock.ma.e50.toFixed(2)}`
+          : '';
+        subEl.textContent = `Session Date: ${formatDisplayDate(state.selectedDate)} • ${stock.exchange || 'NASDAQ'} • Market Cap: ${formatCompactDollar((stock.mktCapM || 0) * 1000000)}${rsiText}${maText}`;
       }
 
       if (gridEl) {
@@ -1865,6 +2161,7 @@
       state.realCandles = parsed.candles || {};
       const sampleStock = rawHistory.flatMap(d => d.stocks || [])[0];
       state.missingRsiInJson = Boolean(sampleStock && typeof sampleStock.rsi14W !== 'number');
+      state.missingMaInJson = Boolean(sampleStock && (!sampleStock.ma || typeof sampleStock.ma !== 'object'));
       state.isLegacyFloor = !parsed.captureFloor;
       state.captureFloor = parsed.captureFloor || {
         minTurnoverM: 5.0,
@@ -1913,11 +2210,12 @@
     // 11. EVENT LISTENERS & INITIALIZATION
     // =========================================================================
     document.addEventListener('DOMContentLoaded', () => {
+      loadSavedFilterPreferences();
       applyScanFilters();
       renderAll();
       autoFetchCloudEod();
 
-      // Live filter inputs
+      // Live filter inputs (auto-saved across PC restarts)
       Object.entries(FILTER_INPUT_MAP).forEach(([filterKey, inputId]) => {
         const inp = document.getElementById(inputId);
         if (!inp) return;
@@ -1925,6 +2223,7 @@
           const val = parseFloat(inp.value);
           if (!Number.isNaN(val) && val >= 0) {
             state.filters[filterKey] = val;
+            saveFilterPreferences();
             state.currentPage = 1;
             applyScanFilters();
             updateCaptureFloorWarning();
@@ -1934,7 +2233,7 @@
         });
       });
 
-      // Individual Pause / Resume buttons
+      // Individual Pause / Resume buttons for built-in rules
       document.querySelectorAll('.pause-filter-btn').forEach(btn => {
         btn.addEventListener('click', () => {
           const key = btn.dataset.pauseFilter;
@@ -1947,10 +2246,87 @@
             state.pausedFilters.add(key);
             showToast(`Paused filter: ${label}`);
           }
+          saveFilterPreferences();
           state.currentPage = 1;
           applyScanFilters();
           updateCaptureFloorWarning();
           renderAll();
+        });
+      });
+
+      // Custom filter container delegated events (change LHS/Op/RHS, Pause/Resume, Remove)
+      const customFiltersContainer = document.getElementById('customFiltersContainer');
+      if (customFiltersContainer) {
+        customFiltersContainer.addEventListener('change', e => {
+          const sel = e.target.closest('select[data-custom-id]');
+          if (!sel) return;
+          const id = sel.dataset.customId;
+          const field = sel.dataset.customField;
+          const rule = state.customFilters.find(r => r.id === id);
+          if (!rule || !field) return;
+          rule[field] = sel.value;
+          saveFilterPreferences();
+          state.currentPage = 1;
+          applyScanFilters();
+          updateCaptureFloorWarning();
+          renderTable();
+          drawBacktestChart();
+        });
+
+        customFiltersContainer.addEventListener('click', e => {
+          const pauseBtn = e.target.closest('button[data-toggle-custom-pause]');
+          if (pauseBtn) {
+            const id = pauseBtn.dataset.toggleCustomPause;
+            if (state.pausedFilters.has(id)) {
+              state.pausedFilters.delete(id);
+              showToast('Resumed Moving Average filter');
+            } else {
+              state.pausedFilters.add(id);
+              showToast('Paused Moving Average filter');
+            }
+            saveFilterPreferences();
+            state.currentPage = 1;
+            applyScanFilters();
+            updateCaptureFloorWarning();
+            renderAll();
+            return;
+          }
+
+          const removeBtn = e.target.closest('button[data-remove-custom-id]');
+          if (removeBtn) {
+            const id = removeBtn.dataset.removeCustomId;
+            state.customFilters = state.customFilters.filter(r => r.id !== id);
+            state.pausedFilters.delete(id);
+            saveFilterPreferences();
+            state.currentPage = 1;
+            applyScanFilters();
+            updateCaptureFloorWarning();
+            renderAll();
+            showToast('Removed Moving Average filter');
+          }
+        });
+      }
+
+      // + Add Filter dropdown menu
+      const addFilterBtn = document.getElementById('addFilterDropdownBtn');
+      const addFilterMenu = document.getElementById('addFilterDropdownMenu');
+      if (addFilterBtn && addFilterMenu) {
+        addFilterBtn.addEventListener('click', e => {
+          e.stopPropagation();
+          ['tableCopyMenu', 'backtestCopyMenu', 'downloadMenu'].forEach(id => {
+            document.getElementById(id)?.classList.add('hidden');
+          });
+          addFilterMenu.classList.toggle('hidden');
+        });
+      }
+
+      document.querySelectorAll('[data-add-filter-type]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const fType = btn.dataset.addFilterType;
+          addFilterMenu?.classList.add('hidden');
+          if (fType === 'ma') {
+            addCustomMovingAverageFilter('close', 'gt', 'e21');
+          }
         });
       });
 
@@ -1959,11 +2335,12 @@
       if (resumeAllBtn) {
         resumeAllBtn.addEventListener('click', () => {
           state.pausedFilters.clear();
+          saveFilterPreferences();
           state.currentPage = 1;
           applyScanFilters();
           updateCaptureFloorWarning();
           renderAll();
-          showToast('All 8 filters resumed');
+          showToast('All filters resumed');
         });
       }
 
@@ -1974,17 +2351,13 @@
           state.exchangeSegment = 'ALL';
           const segSel = document.getElementById('exchangeSegmentSelect');
           if (segSel) segSel.value = 'ALL';
-          state.filters = {
-            volMult: 1.5,
-            minEmaVol: 15000,
-            minGain: 3.0,
-            minPrice: 2.0,
-            minMktCap: 300,
-            minTurnoverM: 5.0,
-            minRsiW: 40,
-            minRsiM: 40
-          };
+          state.filters = { ...DEFAULT_FILTERS };
           state.pausedFilters.clear();
+          state.customFilters = [];
+          try {
+            localStorage.removeItem(STORAGE_KEY);
+          } catch (e) {}
+
           document.getElementById('inputVolMult').value = '1.5';
           document.getElementById('inputMinEmaVol').value = '15000';
           document.getElementById('inputMinGain').value = '3.0';
@@ -2006,6 +2379,7 @@
       if (exchangeSegmentSelect) {
         exchangeSegmentSelect.addEventListener('change', () => {
           state.exchangeSegment = exchangeSegmentSelect.value || 'ALL';
+          saveFilterPreferences();
           state.currentPage = 1;
           applyScanFilters();
           renderAll();
@@ -2164,7 +2538,7 @@
         if (!btn || !menu) return;
         btn.addEventListener('click', e => {
           e.stopPropagation();
-          ['tableCopyMenu', 'backtestCopyMenu', 'downloadMenu'].forEach(id => {
+          ['tableCopyMenu', 'backtestCopyMenu', 'downloadMenu', 'addFilterDropdownMenu'].forEach(id => {
             if (id !== menuId) document.getElementById(id)?.classList.add('hidden');
           });
           menu.classList.toggle('hidden');
@@ -2176,7 +2550,7 @@
       setupMenuToggle('downloadDropdownBtn', 'downloadMenu');
 
       document.addEventListener('click', () => {
-        ['tableCopyMenu', 'backtestCopyMenu', 'downloadMenu'].forEach(id => {
+        ['tableCopyMenu', 'backtestCopyMenu', 'downloadMenu', 'addFilterDropdownMenu'].forEach(id => {
           document.getElementById(id)?.classList.add('hidden');
         });
       });
