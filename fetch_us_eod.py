@@ -338,6 +338,7 @@ def download_daily_ohlcv_batched(symbols: List[str], batch_size: int = 200) -> D
                     continue
                 sdf = sdf[req_cols].dropna(subset=["Close", "Volume"])
                 sdf = sdf[(sdf["Close"] > 0) & (sdf["Volume"] > 0)]
+                sdf = sdf[~sdf.index.duplicated(keep="last")].sort_index()
                 if len(sdf) >= 25:
                     daily_map[sym] = sdf
             except Exception:
@@ -398,7 +399,10 @@ def _compute_point_in_time_mtf_mas(df: pd.DataFrame) -> pd.DataFrame:
         w_frame[f"w_prev_sma_{p}"] = w_sma.shift(1)
 
     # Monthly (1M) resampled month-end closes -> mapped back point-in-time to daily rows
-    monthly_close = work["Close"].resample("ME").last().dropna()
+    try:
+        monthly_close = work["Close"].resample("ME").last().dropna()
+    except ValueError:
+        monthly_close = work["Close"].resample("M").last().dropna()
     m_frame = pd.DataFrame(index=monthly_close.index)
     m_frame["m_prev_close"] = monthly_close.shift(1).fillna(monthly_close)
     m_frame["rsi_14_m"] = _compute_wilder_rsi(monthly_close, period=14)
@@ -437,6 +441,7 @@ def prefilter_candidates(
     """
     print(f"[3/5] Evaluating breakout rules & indicators across last {backtest_days} trading days...")
     candidates: Dict[str, pd.DataFrame] = {}
+    sample_err: Optional[str] = None
 
     for sym, raw_df in daily_data.items():
         try:
@@ -463,50 +468,84 @@ def prefilter_candidates(
 
             if recent["pre_pass"].any():
                 candidates[sym] = recent
-        except Exception:
+        except Exception as exc:
+            if sample_err is None:
+                sample_err = f"{sym}: {exc}"
             continue
 
+    if sample_err:
+        print(f"      Note: skipped some symbols during indicator calc (e.g. {sample_err})")
     print(f"      Found {len(candidates):,} candidate symbols with at least 1 breakout trigger.")
     return candidates
 
 
-def _fetch_asset_profile_sector(yf_session: YahooCrumbSession, sym: str) -> str:
+def _extract_raw_num(val: Any) -> Optional[float]:
+    if isinstance(val, dict):
+        val = val.get("raw")
+    try:
+        if val is None or pd.isna(val):
+            return None
+        f = float(val)
+        return f if math.isfinite(f) and f > 0 else None
+    except Exception:
+        return None
+
+
+def _fetch_quote_summary_meta(yf_session: YahooCrumbSession, sym: str) -> Tuple[Optional[float], str]:
     """
-    Fetches the true GICS sector for a single ticker from Yahoo Finance's
-    quoteSummary (assetProfile) endpoint (query1 & query2), with yf.Ticker.get_info() fallback.
+    Fetches both Market Cap and true GICS Sector for a ticker using Yahoo's
+    quoteSummary (price, summaryDetail, assetProfile) endpoint, with yf.Ticker fallback.
     """
+    raw_cap: Optional[float] = None
+    sec_str = ""
+
     for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
         payload = yf_session.get_json(
             f"https://{host}/v10/finance/quoteSummary/{sym}",
-            params={"modules": "assetProfile"},
+            params={"modules": "price,summaryDetail,assetProfile"},
             max_retries=2,
         )
         res_list = (payload or {}).get("quoteSummary", {}).get("result", []) or []
         if res_list and isinstance(res_list[0], dict):
-            profile = res_list[0].get("assetProfile") or {}
-            sec = str(
-                profile.get("sector")
-                or profile.get("sectorDisp")
-                or profile.get("sectorKey")
+            res0 = res_list[0]
+            price_mod = res0.get("price") or {}
+            detail_mod = res0.get("summaryDetail") or {}
+            profile_mod = res0.get("assetProfile") or {}
+
+            raw_cap = _extract_raw_num(price_mod.get("marketCap")) or _extract_raw_num(
+                detail_mod.get("marketCap")
+            )
+            sec_str = str(
+                profile_mod.get("sector")
+                or profile_mod.get("sectorDisp")
+                or profile_mod.get("sectorKey")
                 or ""
             ).strip()
-            if sec:
-                return sec
+            if raw_cap or sec_str:
+                break
 
-    try:
-        info = yf.Ticker(sym).get_info() or {}
-        sec = str(
-            info.get("sector")
-            or info.get("sectorDisp")
-            or info.get("sectorKey")
-            or ""
-        ).strip()
-        if sec:
-            return sec
-    except Exception:
-        pass
+    if raw_cap is None or not sec_str:
+        try:
+            tkr = yf.Ticker(sym)
+            if raw_cap is None:
+                fi = getattr(tkr, "fast_info", None)
+                if fi is not None:
+                    raw_cap = _extract_raw_num(getattr(fi, "market_cap", None))
+            if raw_cap is None or not sec_str:
+                info = tkr.get_info() or {}
+                if raw_cap is None:
+                    raw_cap = _extract_raw_num(info.get("marketCap"))
+                if not sec_str:
+                    sec_str = str(
+                        info.get("sector")
+                        or info.get("sectorDisp")
+                        or info.get("sectorKey")
+                        or ""
+                    ).strip()
+        except Exception:
+            pass
 
-    return ""
+    return raw_cap, sec_str
 
 
 def fetch_fundamentals_and_true_intraday_vwap(
@@ -515,7 +554,7 @@ def fetch_fundamentals_and_true_intraday_vwap(
 ) -> Tuple[Dict[str, dict], Dict[str, Dict[str, float]]]:
     """
     [4/5 & 5/5] Fetches Market Cap and true GICS Sector via authenticated batch
-    quote + quoteSummary assetProfile lookups, and computes true intraday VWAP
+    quote + parallel quoteSummary lookups, and computes true intraday VWAP
     from 5-minute bars across the last 60 trading days.
     """
     cand_syms = list(candidates.keys())
@@ -545,57 +584,54 @@ def fetch_fundamentals_and_true_intraday_vwap(
                 resolved_quotes[sym] = item
         time.sleep(0.35)
 
-    missing_sector_syms: List[str] = []
+    need_summary_syms: List[str] = []
+    partial_meta: Dict[str, dict] = {}
+
     for sym in cand_syms:
         q_item = resolved_quotes.get(sym, {})
-        raw_cap = q_item.get("marketCap")
+        raw_cap = _extract_raw_num(q_item.get("marketCap"))
         raw_sector = str(
             q_item.get("sector")
             or q_item.get("sectorDisp")
             or q_item.get("sectorKey")
             or ""
         ).strip()
+        sector_key = SECTOR_MAP.get(raw_sector, "")
 
-        if raw_cap is None:
-            try:
-                fi = yf.Ticker(sym).fast_info
-                raw_cap = getattr(fi, "market_cap", None) if fi is not None else None
-            except Exception:
-                raw_cap = None
+        if raw_cap is not None and sector_key:
+            mkt_cap_m = _safe_float(raw_cap / 1_000_000.0, digits=1, default=0.0) or 0.0
+            if mkt_cap_m > min_mkt_cap_m:
+                qualified_meta[sym] = {"mktCapM": mkt_cap_m, "sector": sector_key}
+        else:
+            partial_meta[sym] = {"raw_cap": raw_cap, "sector": sector_key}
+            need_summary_syms.append(sym)
 
-        mkt_cap_m = _safe_float((float(raw_cap) / 1_000_000.0) if raw_cap else 0.0, digits=1, default=0.0) or 0.0
-        if mkt_cap_m > min_mkt_cap_m:
-            sector_key = SECTOR_MAP.get(raw_sector, "")
-            if not sector_key:
-                missing_sector_syms.append(sym)
-                sector_key = "technology"
-            qualified_meta[sym] = {
-                "mktCapM": mkt_cap_m,
-                "sector": sector_key,
-            }
-
-    if missing_sector_syms:
-        print(f"      Resolving true GICS sectors via assetProfile for {len(missing_sector_syms):,} stocks...")
+    if need_summary_syms:
+        print(f"      Resolving Market Cap & GICS Sector via quoteSummary for {len(need_summary_syms):,} stocks...")
         session_pool = [yf_session]
-        for _ in range(3):
+        for _ in range(5):
             s_extra = YahooCrumbSession()
             s_extra.refresh()
             session_pool.append(s_extra)
 
-        def _worker(idx_and_sym: Tuple[int, str]) -> Tuple[str, str]:
+        def _worker(idx_and_sym: Tuple[int, str]) -> Tuple[str, Optional[float], str]:
             idx_i, ticker_sym = idx_and_sym
             sess = session_pool[idx_i % len(session_pool)]
-            sec_str = _fetch_asset_profile_sector(sess, ticker_sym)
-            return ticker_sym, sec_str
+            cap_val, sec_val = _fetch_quote_summary_meta(sess, ticker_sym)
+            return ticker_sym, cap_val, sec_val
 
         with ThreadPoolExecutor(max_workers=6) as pool:
-            futures = [pool.submit(_worker, (i, s)) for i, s in enumerate(missing_sector_syms)]
+            futures = [pool.submit(_worker, (i, s)) for i, s in enumerate(need_summary_syms)]
             for fut in as_completed(futures):
                 try:
-                    t_sym, sec_raw = fut.result()
-                    mapped = SECTOR_MAP.get(sec_raw, "")
-                    if mapped and t_sym in qualified_meta:
-                        qualified_meta[t_sym]["sector"] = mapped
+                    t_sym, cap_fetched, sec_raw = fut.result()
+                    prev = partial_meta.get(t_sym, {})
+                    final_cap = cap_fetched if cap_fetched is not None else prev.get("raw_cap")
+                    final_sec = SECTOR_MAP.get(sec_raw, "") or prev.get("sector") or "technology"
+                    if final_cap is not None:
+                        mkt_cap_m = _safe_float(final_cap / 1_000_000.0, digits=1, default=0.0) or 0.0
+                        if mkt_cap_m > min_mkt_cap_m:
+                            qualified_meta[t_sym] = {"mktCapM": mkt_cap_m, "sector": final_sec}
                 except Exception:
                     continue
 
@@ -880,6 +916,15 @@ def main() -> None:
         turnover_min=turnover_dollars,
         capture_floor=capture_floor,
     )
+
+    total_matches = sum(len(d.get("stocks", [])) for d in payload.get("history", []))
+    if not payload.get("history") or total_matches == 0:
+        raise RuntimeError(
+            f"Aborting write: generated 0 backtest records "
+            f"(universe={len(universe)}, daily={len(daily_data)}, "
+            f"candidates={len(candidates)}, qualified={len(qualified_meta)}). "
+            f"Existing {args.output} was left untouched."
+        )
 
     # Safety guard: keep us_eod_data.json safely under GitHub's 100 MB push limit
     max_bytes = 85 * 1024 * 1024
