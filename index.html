@@ -2239,8 +2239,12 @@
     }
 
     function loadEodJsonPayload(parsed, labelPrefix = 'Auto-Synced EOD') {
-      if (!parsed || !Array.isArray(parsed.history) || parsed.history.length === 0) {
+      if (!parsed || !Array.isArray(parsed.history)) {
         showToast('Invalid EOD JSON file format');
+        return;
+      }
+      if (parsed.history.length === 0) {
+        showToast('EOD JSON currently has 0 records — re-run GitHub Actions workflow');
         return;
       }
 
