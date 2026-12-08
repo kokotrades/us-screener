@@ -108,23 +108,23 @@ class YahooCrumbSession:
             self._is_cffi = False
 
     def refresh(self) -> bool:
-        try:
-            if self._is_cffi:
-                self.session.get("https://fc.yahoo.com", timeout=12)
-                r = self.session.get("https://query1.finance.yahoo.com/v1/test/getcrumb", timeout=12)
-            else:
-                self.session.get("https://fc.yahoo.com", headers=BROWSER_HEADERS, timeout=12)
-                r = self.session.get(
-                    "https://query1.finance.yahoo.com/v1/test/getcrumb",
-                    headers=BROWSER_HEADERS,
-                    timeout=12,
-                )
-            txt = (r.text or "").strip()
-            if r.status_code == 200 and txt and "Too Many Requests" not in txt and "<html" not in txt.lower():
-                self.crumb = txt
-                return True
-        except Exception:
-            pass
+        for cookie_url, crumb_url in (
+            ("https://fc.yahoo.com", "https://query1.finance.yahoo.com/v1/test/getcrumb"),
+            ("https://finance.yahoo.com/quote/AAPL", "https://query2.finance.yahoo.com/v1/test/getcrumb"),
+        ):
+            try:
+                if self._is_cffi:
+                    self.session.get(cookie_url, timeout=12)
+                    r = self.session.get(crumb_url, timeout=12)
+                else:
+                    self.session.get(cookie_url, headers=BROWSER_HEADERS, timeout=12)
+                    r = self.session.get(crumb_url, headers=BROWSER_HEADERS, timeout=12)
+                txt = (r.text or "").strip()
+                if r.status_code == 200 and txt and "Too Many Requests" not in txt and "<html" not in txt.lower():
+                    self.crumb = txt
+                    return True
+            except Exception:
+                continue
         self.crumb = None
         return False
 
@@ -491,61 +491,82 @@ def _extract_raw_num(val: Any) -> Optional[float]:
         return None
 
 
-def _fetch_quote_summary_meta(yf_session: YahooCrumbSession, sym: str) -> Tuple[Optional[float], str]:
+def _fetch_missing_mkt_cap(yf_session: YahooCrumbSession, sym: str) -> Optional[float]:
     """
-    Fetches both Market Cap and true GICS Sector for a ticker using Yahoo's
-    quoteSummary (price, summaryDetail, assetProfile) endpoint, with yf.Ticker fallback.
+    Lightweight fallback to resolve Market Cap only when v7 batch quote
+    omitted it for a ticker.
     """
-    raw_cap: Optional[float] = None
-    sec_str = ""
+    time.sleep(random.uniform(0.08, 0.22))
+    try:
+        fi = getattr(yf.Ticker(sym), "fast_info", None)
+        if fi is not None:
+            cap = _extract_raw_num(getattr(fi, "market_cap", None))
+            if cap is not None:
+                return cap
+    except Exception:
+        pass
 
-    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
-        payload = yf_session.get_json(
-            f"https://{host}/v10/finance/quoteSummary/{sym}",
-            params={"modules": "price,summaryDetail,assetProfile"},
-            max_retries=2,
+    payload = yf_session.get_json(
+        f"https://query1.finance.yahoo.com/v10/finance/quoteSummary/{sym}",
+        params={"modules": "price,summaryDetail"},
+        max_retries=1,
+    )
+    res_list = (payload or {}).get("quoteSummary", {}).get("result", []) or []
+    if res_list and isinstance(res_list[0], dict):
+        res0 = res_list[0]
+        return _extract_raw_num((res0.get("price") or {}).get("marketCap")) or _extract_raw_num(
+            (res0.get("summaryDetail") or {}).get("marketCap")
         )
-        res_list = (payload or {}).get("quoteSummary", {}).get("result", []) or []
-        if res_list and isinstance(res_list[0], dict):
-            res0 = res_list[0]
-            price_mod = res0.get("price") or {}
-            detail_mod = res0.get("summaryDetail") or {}
-            profile_mod = res0.get("assetProfile") or {}
+    return None
 
-            raw_cap = _extract_raw_num(price_mod.get("marketCap")) or _extract_raw_num(
-                detail_mod.get("marketCap")
-            )
-            sec_str = str(
-                profile_mod.get("sector")
-                or profile_mod.get("sectorDisp")
-                or profile_mod.get("sectorKey")
-                or ""
-            ).strip()
-            if raw_cap or sec_str:
-                break
 
-    if raw_cap is None or not sec_str:
-        try:
-            tkr = yf.Ticker(sym)
-            if raw_cap is None:
-                fi = getattr(tkr, "fast_info", None)
-                if fi is not None:
-                    raw_cap = _extract_raw_num(getattr(fi, "market_cap", None))
-            if raw_cap is None or not sec_str:
-                info = tkr.get_info() or {}
-                if raw_cap is None:
-                    raw_cap = _extract_raw_num(info.get("marketCap"))
-                if not sec_str:
-                    sec_str = str(
-                        info.get("sector")
-                        or info.get("sectorDisp")
-                        or info.get("sectorKey")
-                        or ""
-                    ).strip()
-        except Exception:
-            pass
+def _fetch_gics_sector_fast(yf_session: YahooCrumbSession, sym: str) -> str:
+    """
+    Resolves a qualified stock's true GICS sector using Yahoo's fast
+    v1/finance/search endpoint first, falling back to assetProfile / get_info().
+    """
+    time.sleep(random.uniform(0.08, 0.22))
+    try:
+        search_url = "https://query1.finance.yahoo.com/v1/finance/search"
+        search_params = {"q": sym, "quotesCount": 3, "newsCount": 0, "listsCount": 0}
+        if yf_session._is_cffi:
+            resp = yf_session.session.get(search_url, params=search_params, timeout=10)
+        else:
+            resp = yf_session.session.get(search_url, params=search_params, headers=BROWSER_HEADERS, timeout=10)
+        if resp.status_code == 200:
+            quotes = (resp.json() or {}).get("quotes", []) or []
+            for q in quotes:
+                if str(q.get("symbol", "")).upper() == sym:
+                    sec_raw = str(q.get("sector") or q.get("sectorDisp") or q.get("sectorKey") or "").strip()
+                    mapped = SECTOR_MAP.get(sec_raw, "")
+                    if mapped:
+                        return mapped
+    except Exception:
+        pass
 
-    return raw_cap, sec_str
+    payload = yf_session.get_json(
+        f"https://query1.finance.yahoo.com/v10/finance/quoteSummary/{sym}",
+        params={"modules": "assetProfile"},
+        max_retries=1,
+    )
+    res_list = (payload or {}).get("quoteSummary", {}).get("result", []) or []
+    if res_list and isinstance(res_list[0], dict):
+        prof = res_list[0].get("assetProfile") or {}
+        sec_raw = str(prof.get("sector") or prof.get("sectorDisp") or prof.get("sectorKey") or "").strip()
+        mapped = SECTOR_MAP.get(sec_raw, "")
+        if mapped:
+            return mapped
+
+    try:
+        info = yf.Ticker(sym).get_info() or {}
+        sec_raw = str(info.get("sector") or info.get("sectorDisp") or info.get("sectorKey") or "").strip()
+        mapped = SECTOR_MAP.get(sec_raw, "")
+        if mapped:
+            return mapped
+    except Exception:
+        pass
+
+    return "technology"
 
 
 def fetch_fundamentals_and_true_intraday_vwap(
@@ -553,9 +574,9 @@ def fetch_fundamentals_and_true_intraday_vwap(
     min_mkt_cap_m: float = 150.0,
 ) -> Tuple[Dict[str, dict], Dict[str, Dict[str, float]]]:
     """
-    [4/5 & 5/5] Fetches Market Cap and true GICS Sector via authenticated batch
-    quote + parallel quoteSummary lookups, and computes true intraday VWAP
-    from 5-minute bars across the last 60 trading days.
+    [4/5 & 5/5] Resolves Market Cap first (discarding micro-caps immediately),
+    then looks up true GICS Sectors only for stocks passing Market Cap > $150M,
+    and computes true intraday VWAP from 5-minute bars.
     """
     cand_syms = list(candidates.keys())
     print(f"[4/5] Fetching Market Cap & Sector metadata for {len(cand_syms):,} pre-filtered symbols...")
@@ -567,6 +588,7 @@ def fetch_fundamentals_and_true_intraday_vwap(
     yf_session.refresh()
     resolved_quotes: Dict[str, dict] = {}
 
+    # Stage 4A: Fast batch v7/quote lookup (100 tickers per call)
     batch_size = 100
     for b_idx in range(math.ceil(len(cand_syms) / batch_size)):
         chunk = cand_syms[b_idx * batch_size : (b_idx + 1) * batch_size]
@@ -574,18 +596,28 @@ def fetch_fundamentals_and_true_intraday_vwap(
             "https://query1.finance.yahoo.com/v7/finance/quote",
             params={
                 "symbols": ",".join(chunk),
-                "fields": "symbol,marketCap,sector,sectorDisp,sectorKey,industry",
+                "fields": "symbol,marketCap,sector,sectorDisp,sectorKey",
             },
+            max_retries=2,
         )
+        if not payload:
+            payload = yf_session.get_json(
+                "https://query2.finance.yahoo.com/v7/finance/quote",
+                params={
+                    "symbols": ",".join(chunk),
+                    "fields": "symbol,marketCap,sector,sectorDisp,sectorKey",
+                },
+                max_retries=2,
+            )
         results = (payload or {}).get("quoteResponse", {}).get("result", []) or []
         for item in results:
             sym = str(item.get("symbol", "")).upper()
             if sym:
                 resolved_quotes[sym] = item
-        time.sleep(0.35)
+        time.sleep(0.3)
 
-    need_summary_syms: List[str] = []
-    partial_meta: Dict[str, dict] = {}
+    need_cap_syms: List[str] = []
+    need_sector_syms: List[str] = []
 
     for sym in cand_syms:
         q_item = resolved_quotes.get(sym, {})
@@ -598,42 +630,68 @@ def fetch_fundamentals_and_true_intraday_vwap(
         ).strip()
         sector_key = SECTOR_MAP.get(raw_sector, "")
 
-        if raw_cap is not None and sector_key:
+        if raw_cap is not None:
             mkt_cap_m = _safe_float(raw_cap / 1_000_000.0, digits=1, default=0.0) or 0.0
-            if mkt_cap_m > min_mkt_cap_m:
-                qualified_meta[sym] = {"mktCapM": mkt_cap_m, "sector": sector_key}
+            if mkt_cap_m <= min_mkt_cap_m:
+                continue  # Immediately skip micro-caps without extra API calls
+            qualified_meta[sym] = {"mktCapM": mkt_cap_m, "sector": sector_key}
+            if not sector_key:
+                need_sector_syms.append(sym)
         else:
-            partial_meta[sym] = {"raw_cap": raw_cap, "sector": sector_key}
-            need_summary_syms.append(sym)
+            need_cap_syms.append(sym)
 
-    if need_summary_syms:
-        print(f"      Resolving Market Cap & GICS Sector via quoteSummary for {len(need_summary_syms):,} stocks...")
+    # Stage 4B: Resolve missing Market Cap only for tickers omitted by v7/quote
+    if need_cap_syms:
+        print(f"      Checking Market Cap for {len(need_cap_syms):,} tickers omitted by batch quote...")
         session_pool = [yf_session]
-        for _ in range(5):
+        for _ in range(3):
             s_extra = YahooCrumbSession()
             s_extra.refresh()
             session_pool.append(s_extra)
 
-        def _worker(idx_and_sym: Tuple[int, str]) -> Tuple[str, Optional[float], str]:
-            idx_i, ticker_sym = idx_and_sym
-            sess = session_pool[idx_i % len(session_pool)]
-            cap_val, sec_val = _fetch_quote_summary_meta(sess, ticker_sym)
-            return ticker_sym, cap_val, sec_val
+        def _cap_worker(idx_and_sym: Tuple[int, str]) -> Tuple[str, Optional[float]]:
+            idx_i, t_sym = idx_and_sym
+            return t_sym, _fetch_missing_mkt_cap(session_pool[idx_i % len(session_pool)], t_sym)
 
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            futures = [pool.submit(_worker, (i, s)) for i, s in enumerate(need_summary_syms)]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(_cap_worker, (i, s)) for i, s in enumerate(need_cap_syms)]
             for fut in as_completed(futures):
                 try:
-                    t_sym, cap_fetched, sec_raw = fut.result()
-                    prev = partial_meta.get(t_sym, {})
-                    final_cap = cap_fetched if cap_fetched is not None else prev.get("raw_cap")
-                    final_sec = SECTOR_MAP.get(sec_raw, "") or prev.get("sector") or "technology"
-                    if final_cap is not None:
-                        mkt_cap_m = _safe_float(final_cap / 1_000_000.0, digits=1, default=0.0) or 0.0
+                    t_sym, cap_val = fut.result()
+                    if cap_val is not None:
+                        mkt_cap_m = _safe_float(cap_val / 1_000_000.0, digits=1, default=0.0) or 0.0
                         if mkt_cap_m > min_mkt_cap_m:
-                            qualified_meta[t_sym] = {"mktCapM": mkt_cap_m, "sector": final_sec}
+                            qualified_meta[t_sym] = {"mktCapM": mkt_cap_m, "sector": ""}
+                            need_sector_syms.append(t_sym)
                 except Exception:
                     continue
+
+    # Stage 4C: Resolve GICS Sector ONLY for stocks that passed Market Cap > $150M
+    if need_sector_syms:
+        print(f"      Resolving GICS Sector for {len(need_sector_syms):,} qualified stocks...")
+        session_pool = [yf_session]
+        for _ in range(3):
+            s_extra = YahooCrumbSession()
+            s_extra.refresh()
+            session_pool.append(s_extra)
+
+        def _sec_worker(idx_and_sym: Tuple[int, str]) -> Tuple[str, str]:
+            idx_i, t_sym = idx_and_sym
+            return t_sym, _fetch_gics_sector_fast(session_pool[idx_i % len(session_pool)], t_sym)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(_sec_worker, (i, s)) for i, s in enumerate(need_sector_syms)]
+            for fut in as_completed(futures):
+                try:
+                    t_sym, sec_val = fut.result()
+                    if t_sym in qualified_meta:
+                        qualified_meta[t_sym]["sector"] = sec_val or "technology"
+                except Exception:
+                    continue
+
+    for sym, meta in qualified_meta.items():
+        if not meta.get("sector"):
+            meta["sector"] = "technology"
 
     sector_counts: Dict[str, int] = {}
     for meta in qualified_meta.values():
