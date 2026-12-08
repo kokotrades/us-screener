@@ -429,7 +429,7 @@ def _compute_point_in_time_mtf_mas(df: pd.DataFrame) -> pd.DataFrame:
 def prefilter_candidates(
     daily_data: Dict[str, pd.DataFrame],
     backtest_days: int = 504,
-    vol_mult_min: float = 1.15,
+    vol_mult_min: float = 1.0,
     ema_vol30_min: float = 10000.0,
     pct_gain_min: float = 1.5,
     close_min: float = 1.0,
@@ -448,10 +448,9 @@ def prefilter_candidates(
             df = raw_df.copy()
             prev_c = df["Close"].shift(1)
             df["pct_chg"] = ((df["Close"] - prev_c) / prev_c) * 100.0
-            df["ema_vol_20"] = df["Volume"].ewm(span=20, adjust=False).mean()
             df["ema_vol_30"] = df["Volume"].ewm(span=30, adjust=False).mean()
             df["sma_vol_20"] = df["Volume"].rolling(window=20, min_periods=1).mean()
-            df["vol_mult"] = df["Volume"] / df["ema_vol_20"].replace(0.0, np.nan)
+            df["vol_mult"] = df["Volume"] / df["sma_vol_20"].replace(0.0, np.nan)
             df["vwap"] = (df["High"] + df["Low"] + df["Close"]) / 3.0
             df["proxy_turnover"] = df["vwap"] * df["Volume"]
 
@@ -910,7 +909,7 @@ def build_json_payload(
     floor_meta = capture_floor or {
         "minTurnoverM": round(turnover_min / 1_000_000.0, 2),
         "minGain": 1.5,
-        "volMult": 1.15,
+        "volMult": 1.0,
         "minEmaVol": 10000.0,
         "minPrice": 1.0,
         "minMktCapM": 150.0,
@@ -935,7 +934,7 @@ def main() -> None:
     parser.add_argument("--max-symbols", type=int, default=0, help="Optional symbol limit for quick testing (0 = all)")
     parser.add_argument("--min-turnover", type=float, default=2.0, help="Min VWAP turnover in $M (default: 2.0)")
     parser.add_argument("--min-gain", type=float, default=1.5, help="Min daily %% gain (default: 1.5)")
-    parser.add_argument("--min-vol-mult", type=float, default=1.15, help="Min volume multiplier vs 20d EMA (default: 1.15)")
+    parser.add_argument("--min-vol-mult", type=float, default=1.0, help="Min volume multiplier vs 20d SMA (default: 1.0)")
     parser.add_argument("--min-ema-vol", type=float, default=10000.0, help="Min 30-day EMA volume (default: 10000)")
     parser.add_argument("--min-price", type=float, default=1.0, help="Min closing price in USD (default: 1.0)")
     parser.add_argument("--min-mkt-cap", type=float, default=150.0, help="Min market cap in $M (default: 150.0)")
