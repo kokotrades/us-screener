@@ -431,7 +431,7 @@ def prefilter_candidates(
     backtest_days: int = 504,
     vol_mult_min: float = 0.8,
     ema_vol30_min: float = 0.0,
-    pct_gain_min: float = 0.0,
+    pct_gain_min: float = 2.0,
     close_min: float = 0.5,
     turnover_min: float = 1_000_000.0,
 ) -> Dict[str, pd.DataFrame]:
@@ -570,7 +570,7 @@ def _fetch_gics_sector_fast(yf_session: YahooCrumbSession, sym: str) -> str:
 
 def fetch_fundamentals_metadata(
     candidates: Dict[str, pd.DataFrame],
-    min_mkt_cap_m: float = 50.0,
+    min_mkt_cap_m: float = 300.0,
 ) -> Dict[str, dict]:
     """
     [4/4] Resolves Market Cap first (discarding micro-caps immediately),
@@ -664,7 +664,7 @@ def fetch_fundamentals_metadata(
                 except Exception:
                     continue
 
-    # Stage 4C: Resolve GICS Sector ONLY for stocks that passed Market Cap > $150M
+    # Stage 4C: Resolve GICS Sector ONLY for stocks that passed Market Cap > $300M
     if need_sector_syms:
         print(f"      Resolving GICS Sector for {len(need_sector_syms):,} qualified stocks...")
         session_pool = [yf_session]
@@ -848,11 +848,11 @@ def build_json_payload(
     latest_date_str = history_list[-1]["date"] if history_list else datetime.now().strftime("%Y-%m-%d")
     floor_meta = capture_floor or {
         "minTurnoverM": round(turnover_min / 1_000_000.0, 2),
-        "minGain": 0.0,
+        "minGain": 2.0,
         "volMult": 0.8,
         "minEmaVol": 0.0,
         "minPrice": 0.5,
-        "minMktCapM": 50.0,
+        "minMktCapM": 300.0,
     }
     return {
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -874,11 +874,11 @@ def main() -> None:
     parser.add_argument("--days", type=int, default=504, help="Backtest history trading days (default: 504 = 2 years)")
     parser.add_argument("--max-symbols", type=int, default=0, help="Optional symbol limit for quick testing (0 = all)")
     parser.add_argument("--min-turnover", type=float, default=1.0, help="Min Price x Volume turnover in $M (default: 1.0)")
-    parser.add_argument("--min-gain", type=float, default=0.0, help="Min daily %% gain (default: 0.0)")
+    parser.add_argument("--min-gain", type=float, default=2.0, help="Min daily %% gain (default: 2.0)")
     parser.add_argument("--min-vol-mult", type=float, default=0.8, help="Min volume multiplier vs 20d SMA (default: 0.8)")
     parser.add_argument("--min-ema-vol", type=float, default=0.0, help="Min 30-day EMA volume (default: 0)")
     parser.add_argument("--min-price", type=float, default=0.5, help="Min closing price in USD (default: 0.5)")
-    parser.add_argument("--min-mkt-cap", type=float, default=50.0, help="Min market cap in $M (default: 50.0)")
+    parser.add_argument("--min-mkt-cap", type=float, default=300.0, help="Min market cap in $M (default: 300.0)")
     args = parser.parse_args()
 
     turnover_dollars = args.min_turnover * 1_000_000.0
