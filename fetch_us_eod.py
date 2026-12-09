@@ -42,9 +42,11 @@ SECTOR_MAP = {
     "technology": "technology",
     "Healthcare": "healthcare",
     "healthcare": "healthcare",
+    "Health Care": "healthcare",
     "Financial Services": "financials",
     "financial-services": "financials",
     "Financial": "financials",
+    "Finance": "financials",
     "financials": "financials",
     "Consumer Cyclical": "consumer discretionary",
     "consumer-cyclical": "consumer discretionary",
@@ -55,6 +57,7 @@ SECTOR_MAP = {
     "Communication Services": "communication services",
     "communication-services": "communication services",
     "communication services": "communication services",
+    "Telecommunications": "communication services",
     "Energy": "energy",
     "energy": "energy",
     "Consumer Defensive": "consumer staples",
@@ -369,16 +372,18 @@ def _compute_point_in_time_mtf_mas(df: pd.DataFrame) -> pd.DataFrame:
     (plus prior bar values for crossovers) point-in-time with zero look-ahead bias.
     """
     close_s = df["Close"]
-    df["prev_close"] = close_s.shift(1).fillna(close_s)
+    d_cols: Dict[str, Any] = {
+        "prev_close": close_s.shift(1).fillna(close_s),
+    }
 
     # Daily (1D) EMA & SMA
     for p in MA_PERIODS:
         ema_s = close_s.ewm(span=p, adjust=False).mean()
         sma_s = close_s.rolling(window=p, min_periods=p).mean()
-        df[f"ema_{p}"] = ema_s
-        df[f"sma_{p}"] = sma_s
-        df[f"prev_ema_{p}"] = ema_s.shift(1).fillna(ema_s)
-        df[f"prev_sma_{p}"] = sma_s.shift(1)
+        d_cols[f"ema_{p}"] = ema_s
+        d_cols[f"sma_{p}"] = sma_s
+        d_cols[f"prev_ema_{p}"] = ema_s.shift(1).fillna(ema_s)
+        d_cols[f"prev_sma_{p}"] = sma_s.shift(1)
 
     # Weekly (1W) resampled Friday closes -> mapped back point-in-time to daily rows
     dt_idx = pd.to_datetime(df.index)
@@ -387,43 +392,43 @@ def _compute_point_in_time_mtf_mas(df: pd.DataFrame) -> pd.DataFrame:
     work = pd.DataFrame({"Close": close_s.values}, index=dt_idx)
 
     weekly_close = work["Close"].resample("W-FRI").last().dropna()
-    w_frame = pd.DataFrame(index=weekly_close.index)
-    w_frame["w_prev_close"] = weekly_close.shift(1).fillna(weekly_close)
-    w_frame["rsi_14_w"] = _compute_wilder_rsi(weekly_close, period=14)
+    w_cols: Dict[str, Any] = {
+        "w_prev_close": weekly_close.shift(1).fillna(weekly_close),
+        "rsi_14_w": _compute_wilder_rsi(weekly_close, period=14),
+    }
     for p in MA_PERIODS:
         w_ema = weekly_close.ewm(span=p, adjust=False).mean()
         w_sma = weekly_close.rolling(window=p, min_periods=p).mean()
-        w_frame[f"w_ema_{p}"] = w_ema
-        w_frame[f"w_sma_{p}"] = w_sma
-        w_frame[f"w_prev_ema_{p}"] = w_ema.shift(1).fillna(w_ema)
-        w_frame[f"w_prev_sma_{p}"] = w_sma.shift(1)
+        w_cols[f"w_ema_{p}"] = w_ema
+        w_cols[f"w_sma_{p}"] = w_sma
+        w_cols[f"w_prev_ema_{p}"] = w_ema.shift(1).fillna(w_ema)
+        w_cols[f"w_prev_sma_{p}"] = w_sma.shift(1)
+    w_frame = pd.DataFrame(w_cols, index=weekly_close.index)
 
     # Monthly (1M) resampled month-end closes -> mapped back point-in-time to daily rows
     try:
         monthly_close = work["Close"].resample("ME").last().dropna()
     except ValueError:
         monthly_close = work["Close"].resample("M").last().dropna()
-    m_frame = pd.DataFrame(index=monthly_close.index)
-    m_frame["m_prev_close"] = monthly_close.shift(1).fillna(monthly_close)
-    m_frame["rsi_14_m"] = _compute_wilder_rsi(monthly_close, period=14)
+    m_cols: Dict[str, Any] = {
+        "m_prev_close": monthly_close.shift(1).fillna(monthly_close),
+        "rsi_14_m": _compute_wilder_rsi(monthly_close, period=14),
+    }
     for p in MA_PERIODS:
         m_ema = monthly_close.ewm(span=p, adjust=False).mean()
         m_sma = monthly_close.rolling(window=p, min_periods=p).mean()
-        m_frame[f"m_ema_{p}"] = m_ema
-        m_frame[f"m_sma_{p}"] = m_sma
-        m_frame[f"m_prev_ema_{p}"] = m_ema.shift(1).fillna(m_ema)
-        m_frame[f"m_prev_sma_{p}"] = m_sma.shift(1)
+        m_cols[f"m_ema_{p}"] = m_ema
+        m_cols[f"m_sma_{p}"] = m_sma
+        m_cols[f"m_prev_ema_{p}"] = m_ema.shift(1).fillna(m_ema)
+        m_cols[f"m_prev_sma_{p}"] = m_sma.shift(1)
+    m_frame = pd.DataFrame(m_cols, index=monthly_close.index)
 
     # Align completed/current weekly & monthly indicators onto daily index via forward-fill
-    aligned_w = w_frame.reindex(work.index, method="ffill")
-    aligned_m = m_frame.reindex(work.index, method="ffill")
+    aligned_w = w_frame.reindex(work.index, method="ffill").set_axis(df.index)
+    aligned_m = m_frame.reindex(work.index, method="ffill").set_axis(df.index)
+    daily_extra = pd.DataFrame(d_cols, index=df.index)
 
-    for col in aligned_w.columns:
-        df[col] = aligned_w[col].values
-    for col in aligned_m.columns:
-        df[col] = aligned_m[col].values
-
-    return df
+    return pd.concat([df, daily_extra, aligned_w, aligned_m], axis=1)
 
 
 def prefilter_candidates(
@@ -481,6 +486,8 @@ def prefilter_candidates(
 def _extract_raw_num(val: Any) -> Optional[float]:
     if isinstance(val, dict):
         val = val.get("raw")
+    if isinstance(val, str):
+        val = val.replace("$", "").replace(",", "").strip()
     try:
         if val is None or pd.isna(val):
             return None
@@ -490,82 +497,136 @@ def _extract_raw_num(val: Any) -> Optional[float]:
         return None
 
 
-def _fetch_missing_mkt_cap(yf_session: YahooCrumbSession, sym: str) -> Optional[float]:
+def _bulk_fetch_yf_screener_meta(min_mkt_cap_m: float = 300.0) -> Dict[str, dict]:
     """
-    Lightweight fallback to resolve Market Cap only when v7 batch quote
-    omitted it for a ticker.
+    Uses yfinance's paginated EquityQuery screener (250 stocks per page) to
+    fetch Market Cap & GICS Sector for all US equities above min_mkt_cap_m
+    in ~15 fast bulk requests instead of thousands of per-ticker calls.
     """
-    time.sleep(random.uniform(0.08, 0.22))
-    try:
-        fi = getattr(yf.Ticker(sym), "fast_info", None)
-        if fi is not None:
-            cap = _extract_raw_num(getattr(fi, "market_cap", None))
-            if cap is not None:
-                return cap
-    except Exception:
-        pass
+    bulk_meta: Dict[str, dict] = {}
+    if not hasattr(yf, "EquityQuery") or not hasattr(yf, "screen"):
+        return bulk_meta
 
-    payload = yf_session.get_json(
-        f"https://query1.finance.yahoo.com/v10/finance/quoteSummary/{sym}",
-        params={"modules": "price,summaryDetail"},
-        max_retries=1,
-    )
-    res_list = (payload or {}).get("quoteSummary", {}).get("result", []) or []
-    if res_list and isinstance(res_list[0], dict):
-        res0 = res_list[0]
-        return _extract_raw_num((res0.get("price") or {}).get("marketCap")) or _extract_raw_num(
-            (res0.get("summaryDetail") or {}).get("marketCap")
+    try:
+        min_cap_dollars = int(max(1.0, min_mkt_cap_m) * 1_000_000)
+        query = yf.EquityQuery(
+            "and",
+            [
+                yf.EquityQuery("eq", ["region", "us"]),
+                yf.EquityQuery("gt", ["intradaymarketcap", min_cap_dollars]),
+            ],
         )
-    return None
+    except Exception as exc:
+        print(f"      Note: yf.EquityQuery init skipped ({exc})")
+        return bulk_meta
+
+    offset = 0
+    page_size = 250
+    total_available: Optional[int] = None
+
+    while offset < 15000:
+        res = None
+        for attempt in range(3):
+            try:
+                try:
+                    res = yf.screen(query, offset=offset, size=page_size)
+                except TypeError:
+                    res = yf.screen(query, offset=offset, count=page_size)
+                if isinstance(res, dict) and res.get("quotes") is not None:
+                    break
+            except Exception:
+                time.sleep(1.0 * (attempt + 1))
+
+        if not isinstance(res, dict):
+            break
+
+        quotes = res.get("quotes") or []
+        if total_available is None and isinstance(res.get("total"), int):
+            total_available = res["total"]
+
+        if not quotes:
+            break
+
+        for q in quotes:
+            sym = str(q.get("symbol", "")).strip().upper().replace(".", "-")
+            if not sym:
+                continue
+            raw_cap = _extract_raw_num(q.get("marketCap"))
+            if raw_cap is None:
+                continue
+            mkt_cap_m = _safe_float(raw_cap / 1_000_000.0, digits=1, default=0.0) or 0.0
+            if mkt_cap_m <= min_mkt_cap_m:
+                continue
+            raw_sector = str(
+                q.get("sector") or q.get("sectorDisp") or q.get("sectorKey") or ""
+            ).strip()
+            sec_key = SECTOR_MAP.get(raw_sector, "")
+            bulk_meta[sym] = {"mktCapM": mkt_cap_m, "sector": sec_key}
+
+        offset += len(quotes)
+        if total_available is not None and offset >= total_available:
+            break
+        if len(quotes) < page_size:
+            break
+        time.sleep(0.25)
+
+    return bulk_meta
 
 
-def _fetch_gics_sector_fast(yf_session: YahooCrumbSession, sym: str) -> str:
+def _bulk_fetch_nasdaq_screener_meta(min_mkt_cap_m: float = 300.0) -> Dict[str, dict]:
     """
-    Resolves a qualified stock's true GICS sector using Yahoo's fast
-    v1/finance/search endpoint first, falling back to assetProfile / get_info().
+    Secondary bulk directory from NASDAQ's public screener table (1 HTTP call)
+    to supplement Market Cap & GICS Sector if any symbols were missed.
     """
-    time.sleep(random.uniform(0.08, 0.22))
+    nasdaq_meta: Dict[str, dict] = {}
+    headers = {
+        **BROWSER_HEADERS,
+        "Origin": "https://www.nasdaq.com",
+        "Referer": "https://www.nasdaq.com/market-activity/stocks/screener",
+    }
     try:
-        search_url = "https://query1.finance.yahoo.com/v1/finance/search"
-        search_params = {"q": sym, "quotesCount": 3, "newsCount": 0, "listsCount": 0}
-        if yf_session._is_cffi:
-            resp = yf_session.session.get(search_url, params=search_params, timeout=10)
-        else:
-            resp = yf_session.session.get(search_url, params=search_params, headers=BROWSER_HEADERS, timeout=10)
-        if resp.status_code == 200:
-            quotes = (resp.json() or {}).get("quotes", []) or []
-            for q in quotes:
-                if str(q.get("symbol", "")).upper() == sym:
-                    sec_raw = str(q.get("sector") or q.get("sectorDisp") or q.get("sectorKey") or "").strip()
-                    mapped = SECTOR_MAP.get(sec_raw, "")
-                    if mapped:
-                        return mapped
+        resp = requests.get(
+            "https://api.nasdaq.com/api/screener/stocks",
+            params={"tableonly": "true", "limit": "25000", "download": "true"},
+            headers=headers,
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            return nasdaq_meta
+        rows = ((resp.json() or {}).get("data") or {}).get("rows") or []
+        for r in rows:
+            sym = str(r.get("symbol", "")).strip().upper().replace(".", "-")
+            if not sym:
+                continue
+            raw_cap = _extract_raw_num(r.get("marketCap"))
+            if raw_cap is None:
+                continue
+            mkt_cap_m = _safe_float(raw_cap / 1_000_000.0, digits=1, default=0.0) or 0.0
+            if mkt_cap_m <= min_mkt_cap_m:
+                continue
+            raw_sector = str(r.get("sector") or "").strip()
+            sec_key = SECTOR_MAP.get(raw_sector, "")
+            nasdaq_meta[sym] = {"mktCapM": mkt_cap_m, "sector": sec_key}
     except Exception:
         pass
+    return nasdaq_meta
 
-    payload = yf_session.get_json(
-        f"https://query1.finance.yahoo.com/v10/finance/quoteSummary/{sym}",
-        params={"modules": "assetProfile"},
-        max_retries=1,
-    )
-    res_list = (payload or {}).get("quoteSummary", {}).get("result", []) or []
-    if res_list and isinstance(res_list[0], dict):
-        prof = res_list[0].get("assetProfile") or {}
-        sec_raw = str(prof.get("sector") or prof.get("sectorDisp") or prof.get("sectorKey") or "").strip()
-        mapped = SECTOR_MAP.get(sec_raw, "")
-        if mapped:
-            return mapped
 
+def _fetch_single_ticker_meta(sym: str) -> Tuple[Optional[float], str]:
+    """
+    Gentle single-ticker fallback via yfinance get_info() for any remaining
+    liquid candidate not covered by the bulk screener directories.
+    """
+    time.sleep(random.uniform(0.15, 0.35))
     try:
         info = yf.Ticker(sym).get_info() or {}
-        sec_raw = str(info.get("sector") or info.get("sectorDisp") or info.get("sectorKey") or "").strip()
-        mapped = SECTOR_MAP.get(sec_raw, "")
-        if mapped:
-            return mapped
+        raw_cap = _extract_raw_num(info.get("marketCap"))
+        raw_sector = str(
+            info.get("sector") or info.get("sectorDisp") or info.get("sectorKey") or ""
+        ).strip()
+        return raw_cap, SECTOR_MAP.get(raw_sector, "")
     except Exception:
-        pass
-
-    return "technology"
+        return None, ""
 
 
 def fetch_fundamentals_metadata(
@@ -573,8 +634,8 @@ def fetch_fundamentals_metadata(
     min_mkt_cap_m: float = 300.0,
 ) -> Dict[str, dict]:
     """
-    [4/4] Resolves Market Cap first (discarding micro-caps immediately),
-    then looks up true GICS Sectors only for stocks passing Market Cap > min_mkt_cap_m.
+    [4/4] Resolves Market Cap & true GICS Sectors in bulk via Yahoo's paginated
+    screener + NASDAQ Screener directory, avoiding per-ticker rate-limit bans.
     """
     cand_syms = list(candidates.keys())
     print(f"[4/4] Fetching Market Cap & Sector metadata for {len(cand_syms):,} pre-filtered symbols...")
@@ -582,112 +643,70 @@ def fetch_fundamentals_metadata(
     if not cand_syms:
         return qualified_meta
 
-    yf_session = YahooCrumbSession()
-    yf_session.refresh()
-    resolved_quotes: Dict[str, dict] = {}
+    # Stage 4A: Bulk paginated Yahoo Finance EquityQuery screener (~15 calls total)
+    bulk_meta = _bulk_fetch_yf_screener_meta(min_mkt_cap_m=min_mkt_cap_m)
+    print(f"      Bulk Yahoo screener returned {len(bulk_meta):,} US equities > ${min_mkt_cap_m:.0f}M.")
 
-    # Stage 4A: Fast batch v7/quote lookup (100 tickers per call)
-    batch_size = 100
-    for b_idx in range(math.ceil(len(cand_syms) / batch_size)):
-        chunk = cand_syms[b_idx * batch_size : (b_idx + 1) * batch_size]
-        payload = yf_session.get_json(
-            "https://query1.finance.yahoo.com/v7/finance/quote",
-            params={
-                "symbols": ",".join(chunk),
-                "fields": "symbol,marketCap,sector,sectorDisp,sectorKey",
-            },
-            max_retries=2,
-        )
-        if not payload:
-            payload = yf_session.get_json(
-                "https://query2.finance.yahoo.com/v7/finance/quote",
-                params={
-                    "symbols": ",".join(chunk),
-                    "fields": "symbol,marketCap,sector,sectorDisp,sectorKey",
-                },
-                max_retries=2,
-            )
-        results = (payload or {}).get("quoteResponse", {}).get("result", []) or []
-        for item in results:
-            sym = str(item.get("symbol", "")).upper()
-            if sym:
-                resolved_quotes[sym] = item
-        time.sleep(0.3)
+    # Stage 4B: Supplement with NASDAQ Screener directory if needed
+    nasdaq_meta = _bulk_fetch_nasdaq_screener_meta(min_mkt_cap_m=min_mkt_cap_m)
+    if nasdaq_meta:
+        print(f"      NASDAQ screener supplement returned {len(nasdaq_meta):,} equities > ${min_mkt_cap_m:.0f}M.")
 
-    need_cap_syms: List[str] = []
-    need_sector_syms: List[str] = []
+    for sym, info in nasdaq_meta.items():
+        if sym not in bulk_meta:
+            bulk_meta[sym] = info
+        elif not bulk_meta[sym].get("sector") and info.get("sector"):
+            bulk_meta[sym]["sector"] = info["sector"]
 
+    unresolved_syms: List[str] = []
     for sym in cand_syms:
-        q_item = resolved_quotes.get(sym, {})
-        raw_cap = _extract_raw_num(q_item.get("marketCap"))
-        raw_sector = str(
-            q_item.get("sector")
-            or q_item.get("sectorDisp")
-            or q_item.get("sectorKey")
-            or ""
-        ).strip()
-        sector_key = SECTOR_MAP.get(raw_sector, "")
-
-        if raw_cap is not None:
-            mkt_cap_m = _safe_float(raw_cap / 1_000_000.0, digits=1, default=0.0) or 0.0
-            if mkt_cap_m <= min_mkt_cap_m:
-                continue  # Immediately skip micro-caps without extra API calls
-            qualified_meta[sym] = {"mktCapM": mkt_cap_m, "sector": sector_key}
-            if not sector_key:
-                need_sector_syms.append(sym)
+        if sym in bulk_meta:
+            qualified_meta[sym] = {
+                "mktCapM": bulk_meta[sym]["mktCapM"],
+                "sector": bulk_meta[sym].get("sector") or "",
+            }
         else:
-            need_cap_syms.append(sym)
+            unresolved_syms.append(sym)
 
-    # Stage 4B: Resolve missing Market Cap only for tickers omitted by v7/quote
-    if need_cap_syms:
-        print(f"      Checking Market Cap for {len(need_cap_syms):,} tickers omitted by batch quote...")
-        session_pool = [yf_session]
-        for _ in range(3):
-            s_extra = YahooCrumbSession()
-            s_extra.refresh()
-            session_pool.append(s_extra)
+    # Stage 4C: Targeted fallback only for top liquid unresolved candidates (sorted by 20d turnover)
+    if unresolved_syms:
+        unresolved_syms.sort(
+            key=lambda s: float(candidates[s]["dollar_turnover_20d"].max()) if s in candidates else 0.0,
+            reverse=True,
+        )
+        check_subset = unresolved_syms[:400]
+        print(f"      Checking top {len(check_subset):,} remaining liquid tickers via get_info()...")
 
-        def _cap_worker(idx_and_sym: Tuple[int, str]) -> Tuple[str, Optional[float]]:
-            idx_i, t_sym = idx_and_sym
-            return t_sym, _fetch_missing_mkt_cap(session_pool[idx_i % len(session_pool)], t_sym)
+        def _worker(t_sym: str) -> Tuple[str, Optional[float], str]:
+            cap_v, sec_v = _fetch_single_ticker_meta(t_sym)
+            return t_sym, cap_v, sec_v
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            futures = [pool.submit(_cap_worker, (i, s)) for i, s in enumerate(need_cap_syms)]
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = [pool.submit(_worker, s) for s in check_subset]
             for fut in as_completed(futures):
                 try:
-                    t_sym, cap_val = fut.result()
+                    t_sym, cap_val, sec_val = fut.result()
                     if cap_val is not None:
                         mkt_cap_m = _safe_float(cap_val / 1_000_000.0, digits=1, default=0.0) or 0.0
                         if mkt_cap_m > min_mkt_cap_m:
-                            qualified_meta[t_sym] = {"mktCapM": mkt_cap_m, "sector": ""}
-                            need_sector_syms.append(t_sym)
+                            qualified_meta[t_sym] = {"mktCapM": mkt_cap_m, "sector": sec_val}
                 except Exception:
                     continue
 
-    # Stage 4C: Resolve GICS Sector ONLY for stocks that passed Market Cap > $300M
-    if need_sector_syms:
-        print(f"      Resolving GICS Sector for {len(need_sector_syms):,} qualified stocks...")
-        session_pool = [yf_session]
-        for _ in range(3):
-            s_extra = YahooCrumbSession()
-            s_extra.refresh()
-            session_pool.append(s_extra)
-
-        def _sec_worker(idx_and_sym: Tuple[int, str]) -> Tuple[str, str]:
-            idx_i, t_sym = idx_and_sym
-            return t_sym, _fetch_gics_sector_fast(session_pool[idx_i % len(session_pool)], t_sym)
-
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            futures = [pool.submit(_sec_worker, (i, s)) for i, s in enumerate(need_sector_syms)]
-            for fut in as_completed(futures):
+    # Resolve any remaining blank sector on already-qualified stocks
+    missing_sec_syms = [s for s, m in qualified_meta.items() if not m.get("sector")][:250]
+    if missing_sec_syms:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = [pool.submit(_fetch_single_ticker_meta, s) for s in missing_sec_syms]
+            for sym_s, fut in zip(missing_sec_syms, futures):
                 try:
-                    t_sym, sec_val = fut.result()
-                    if t_sym in qualified_meta:
-                        qualified_meta[t_sym]["sector"] = sec_val or "technology"
+                    _, sec_val = fut.result()
+                    if sec_val:
+                        qualified_meta[sym_s]["sector"] = sec_val
                 except Exception:
                     continue
 
-    for sym, meta in qualified_meta.items():
+    for meta in qualified_meta.values():
         if not meta.get("sector"):
             meta["sector"] = "technology"
 
