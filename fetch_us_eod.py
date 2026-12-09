@@ -1,9 +1,9 @@
 """
-US Market EOD & True Intraday VWAP Screener Data Generator
-==========================================================
+US Market EOD & Dollar Turnover (Price x Volume) Screener Data Generator
+========================================================================
 Fetches All US Equities (NYSE, NASDAQ, NYSE American/AMEX, CBOE, OTC & ADRs),
 evaluates your breakout scan across the last 2 years (504 trading days),
-computes TRUE intraday VWAP from 5-minute bars, Daily/Weekly/Monthly Moving
+computes Dollar Turnover (Close x Volume), Daily/Weekly/Monthly Moving
 Averages (EMA & SMA), Weekly/Monthly Wilder RSI(14), resolves true GICS
 sectors, and exports `us_eod_data.json` for the web dashboard.
 
@@ -200,11 +200,11 @@ def _is_valid_us_ticker(sym: str) -> bool:
 
 def fetch_us_common_stocks(max_symbols: int = 0) -> pd.DataFrame:
     """
-    [1/5] Pulls the complete active US equity symbol directory (NYSE, NASDAQ,
+    [1/4] Pulls the complete active US equity symbol directory (NYSE, NASDAQ,
     NYSE American/AMEX, CBOE, OTC & ADRs) from SEC EDGAR, with NASDAQ Trader
     symbol directories as automatic backup.
     """
-    print("[1/5] Fetching All US Equities & ADRs directory (NYSE, NASDAQ, AMEX, CBOE, OTC)...")
+    print("[1/4] Fetching All US Equities & ADRs directory (NYSE, NASDAQ, AMEX, CBOE, OTC)...")
     records: List[dict] = []
     seen_syms = set()
 
@@ -307,11 +307,11 @@ def _download_yf_with_retry(
 
 def download_daily_ohlcv_batched(symbols: List[str], batch_size: int = 200) -> Dict[str, pd.DataFrame]:
     """
-    [2/5] Downloads 5 years of daily OHLCV bars in batches so Daily, Weekly,
+    [2/4] Downloads 5 years of daily OHLCV bars in batches so Daily, Weekly,
     and Monthly Moving Averages + Wilder RSI(14) have full warmup across 2 years.
     """
     total_batches = math.ceil(len(symbols) / batch_size)
-    print(f"[2/5] Downloading 5-year daily OHLCV in {total_batches} batches ({len(symbols):,} symbols)...")
+    print(f"[2/4] Downloading 5-year daily OHLCV in {total_batches} batches ({len(symbols):,} symbols)...")
     daily_map: Dict[str, pd.DataFrame] = {}
 
     for b_idx in range(total_batches):
@@ -429,17 +429,17 @@ def _compute_point_in_time_mtf_mas(df: pd.DataFrame) -> pd.DataFrame:
 def prefilter_candidates(
     daily_data: Dict[str, pd.DataFrame],
     backtest_days: int = 504,
-    vol_mult_min: float = 1.0,
-    ema_vol30_min: float = 10000.0,
-    pct_gain_min: float = 1.5,
-    close_min: float = 1.0,
-    turnover_min: float = 2_000_000.0,
+    vol_mult_min: float = 0.8,
+    ema_vol30_min: float = 0.0,
+    pct_gain_min: float = 0.0,
+    close_min: float = 0.5,
+    turnover_min: float = 1_000_000.0,
 ) -> Dict[str, pd.DataFrame]:
     """
-    [3/5] Computes technical indicators across the full history and keeps only
+    [3/4] Computes technical indicators across the full history and keeps only
     symbols that triggered at least once within the last `backtest_days` window.
     """
-    print(f"[3/5] Evaluating breakout rules & indicators across last {backtest_days} trading days...")
+    print(f"[3/4] Evaluating breakout rules & indicators across last {backtest_days} trading days...")
     candidates: Dict[str, pd.DataFrame] = {}
     sample_err: Optional[str] = None
 
@@ -451,8 +451,8 @@ def prefilter_candidates(
             df["ema_vol_30"] = df["Volume"].ewm(span=30, adjust=False).mean()
             df["sma_vol_20"] = df["Volume"].rolling(window=20, min_periods=1).mean()
             df["vol_mult"] = df["Volume"] / df["sma_vol_20"].replace(0.0, np.nan)
-            df["vwap"] = (df["High"] + df["Low"] + df["Close"]) / 3.0
-            df["proxy_turnover"] = df["vwap"] * df["Volume"]
+            df["dollar_turnover"] = df["Close"] * df["Volume"]
+            df["dollar_turnover_20d"] = df["dollar_turnover"].rolling(window=20, min_periods=1).mean()
 
             df = _compute_point_in_time_mtf_mas(df)
 
@@ -462,7 +462,7 @@ def prefilter_candidates(
                 & (recent["ema_vol_30"] >= ema_vol30_min)
                 & (recent["pct_chg"] >= pct_gain_min)
                 & (recent["Close"] > close_min)
-                & (recent["proxy_turnover"] >= turnover_min * 0.75)
+                & ((recent["dollar_turnover"] >= turnover_min) | (recent["dollar_turnover_20d"] >= turnover_min))
             )
 
             if recent["pre_pass"].any():
@@ -568,20 +568,19 @@ def _fetch_gics_sector_fast(yf_session: YahooCrumbSession, sym: str) -> str:
     return "technology"
 
 
-def fetch_fundamentals_and_true_intraday_vwap(
+def fetch_fundamentals_metadata(
     candidates: Dict[str, pd.DataFrame],
-    min_mkt_cap_m: float = 150.0,
-) -> Tuple[Dict[str, dict], Dict[str, Dict[str, float]]]:
+    min_mkt_cap_m: float = 50.0,
+) -> Dict[str, dict]:
     """
-    [4/5 & 5/5] Resolves Market Cap first (discarding micro-caps immediately),
-    then looks up true GICS Sectors only for stocks passing Market Cap > $150M,
-    and computes true intraday VWAP from 5-minute bars.
+    [4/4] Resolves Market Cap first (discarding micro-caps immediately),
+    then looks up true GICS Sectors only for stocks passing Market Cap > min_mkt_cap_m.
     """
     cand_syms = list(candidates.keys())
-    print(f"[4/5] Fetching Market Cap & Sector metadata for {len(cand_syms):,} pre-filtered symbols...")
+    print(f"[4/4] Fetching Market Cap & Sector metadata for {len(cand_syms):,} pre-filtered symbols...")
     qualified_meta: Dict[str, dict] = {}
     if not cand_syms:
-        return qualified_meta, {}
+        return qualified_meta
 
     yf_session = YahooCrumbSession()
     yf_session.refresh()
@@ -698,79 +697,34 @@ def fetch_fundamentals_and_true_intraday_vwap(
         sector_counts[sec_k] = sector_counts.get(sec_k, 0) + 1
 
     print(f"      {len(qualified_meta):,} stocks passed Market Cap > ${min_mkt_cap_m:.0f}M (Sectors: {sector_counts}).")
-
-    # Compute TRUE Intraday VWAP from 5-minute bars (available for last 60 trading days)
-    qual_syms = list(qualified_meta.keys())
-    true_vwap_map: Dict[str, Dict[str, float]] = {s: {} for s in qual_syms}
-    if not qual_syms:
-        return qualified_meta, true_vwap_map
-
-    print("[5/5] Computing TRUE Intraday VWAP from 5-minute bars (last 60 trading days)...")
-    batch_size = 75
-    for b_idx in range(math.ceil(len(qual_syms) / batch_size)):
-        chunk = qual_syms[b_idx * batch_size : (b_idx + 1) * batch_size]
-        intra = _download_yf_with_retry(chunk, period="60d", interval="5m", max_retries=3)
-
-        if intra.empty:
-            continue
-
-        is_multi = isinstance(intra.columns, pd.MultiIndex)
-        for sym in chunk:
-            try:
-                if is_multi:
-                    if sym in intra.columns.get_level_values(0):
-                        idf = intra[sym].copy()
-                    elif sym in intra.columns.get_level_values(1):
-                        idf = intra.xs(sym, axis=1, level=1).copy()
-                    else:
-                        continue
-                else:
-                    idf = intra.copy()
-                idf = idf.dropna(subset=["High", "Low", "Close", "Volume"])
-                idf = idf[idf["Volume"] > 0]
-                if idf.empty:
-                    continue
-
-                idf["tp"] = (idf["High"] + idf["Low"] + idf["Close"]) / 3.0
-                idf["pv"] = idf["tp"] * idf["Volume"]
-                dt_idx = pd.to_datetime(idf.index)
-                if getattr(dt_idx, "tz", None) is not None:
-                    dt_idx = dt_idx.tz_convert("America/New_York").tz_localize(None)
-                idf["trade_date"] = dt_idx.strftime("%Y-%m-%d")
-
-                grouped = idf.groupby("trade_date", as_index=True).agg(
-                    pv_sum=("pv", "sum"),
-                    vol_sum=("Volume", "sum"),
-                )
-                grouped = grouped[grouped["vol_sum"] > 0]
-                grouped["true_vwap"] = grouped["pv_sum"] / grouped["vol_sum"]
-
-                for d_str, v_val in grouped["true_vwap"].items():
-                    if pd.notna(v_val) and math.isfinite(float(v_val)):
-                        true_vwap_map[sym][str(d_str)] = round(float(v_val), 4)
-            except Exception:
-                continue
-
-        time.sleep(0.75)
-
-    return qualified_meta, true_vwap_map
+    return qualified_meta
 
 
 def build_json_payload(
     universe: pd.DataFrame,
     candidates: Dict[str, pd.DataFrame],
     qualified_meta: Dict[str, dict],
-    true_vwap_map: Dict[str, Dict[str, float]],
-    turnover_min: float = 2_000_000.0,
+    turnover_min: float = 1_000_000.0,
     capture_floor: Optional[dict] = None,
 ) -> dict:
     """
     Assembles the final JSON structure consumed by us_backtest_screener.html,
-    encoding Daily/Weekly/Monthly Moving Averages as compact numeric arrays
-    so the 2-year file stays well below GitHub's 100 MB push limit.
+    storing static ticker metadata once at the top level and encoding
+    Daily/Weekly/Monthly Moving Averages as compact numeric arrays so the
+    2-year file stays well below GitHub's 100 MB push limit even with wide floors.
     """
     name_lookup = dict(zip(universe["Symbol"], universe["CleanName"]))
     exch_lookup = dict(zip(universe["Symbol"], universe["Exchange"]))
+
+    # Store per-symbol static metadata once at top level to avoid repeating strings across 504 days
+    meta_dict: Dict[str, list] = {}
+    for sym, meta in qualified_meta.items():
+        meta_dict[sym] = [
+            name_lookup.get(sym, sym),
+            exch_lookup.get(sym, "NASDAQ"),
+            meta["sector"],
+            _safe_float(meta["mktCapM"], digits=1, default=0.0) or 0.0,
+        ]
 
     all_dates_set = set()
     for sym in qualified_meta:
@@ -786,30 +740,21 @@ def build_json_payload(
         date_strs = [pd.Timestamp(dt).strftime("%Y-%m-%d") for dt in df.index]
         df["date_str"] = date_strs
 
-        # Replace proxy VWAP with true intraday 5m VWAP wherever available
-        df["final_vwap"] = [
-            true_vwap_map.get(sym, {}).get(d_str, _safe_float(proxy_v, digits=4, default=0.0))
-            for d_str, proxy_v in zip(df["date_str"], df["vwap"])
-        ]
-        df["final_vwap"] = pd.to_numeric(df["final_vwap"], errors="coerce").replace([np.inf, -np.inf], np.nan)
-        df["final_vwap"] = df["final_vwap"].fillna(df["Close"]).fillna(0.0)
-
-        df["final_ema_vwap_20"] = df["final_vwap"].ewm(span=20, adjust=False).mean().fillna(df["final_vwap"])
-        sma_vol_safe = df["sma_vol_20"].fillna(df["Volume"]).fillna(0.0)
-
         df["final_turnover_day"] = (
-            (df["final_vwap"] * df["Volume"])
+            (df["Close"] * df["Volume"])
             .replace([np.inf, -np.inf], np.nan)
             .fillna(0.0)
         )
         df["final_turnover_20d"] = (
-            (df["final_ema_vwap_20"] * sma_vol_safe)
+            df["final_turnover_day"]
+            .rolling(window=20, min_periods=1)
+            .mean()
             .replace([np.inf, -np.inf], np.nan)
             .fillna(df["final_turnover_day"])
             .fillna(0.0)
         )
 
-        # Re-verify exact VWAP turnover rule using true intraday VWAP
+        # Verify exact Dollar Turnover (Price x Volume) rule
         final_pass = (
             df["pre_pass"].fillna(False)
             & df["Close"].notna()
@@ -856,16 +801,11 @@ def build_json_payload(
             history_by_date[d_str].append(
                 {
                     "symbol": sym,
-                    "name": name_lookup.get(sym, sym),
-                    "exchange": exch_lookup.get(sym, "NASDAQ"),
-                    "sector": meta["sector"],
                     "price": close_val,
-                    "intradayVwap": _safe_float(row["final_vwap"], digits=2, default=0.0) or 0.0,
                     "pctChange": _safe_float(row["pct_chg"], digits=2, default=0.0) or 0.0,
                     "volume": _safe_int(row["Volume"], default=0),
                     "emaVol30": _safe_int(row["ema_vol_30"], default=0),
                     "volMult": _safe_float(row["vol_mult"], digits=2, default=0.0) or 0.0,
-                    "mktCapM": _safe_float(meta["mktCapM"], digits=1, default=0.0) or 0.0,
                     "turnover": day_turnover,
                     "turnover20d": avg_turnover_20d,
                     "rsi14W": _safe_float(row.get("rsi_14_w", 50.0), digits=1, default=50.0) or 50.0,
@@ -891,16 +831,16 @@ def build_json_payload(
             c_list = []
             for dt, r in sub.iterrows():
                 d_str = pd.Timestamp(dt).strftime("%Y-%m-%d")
-                v_val = true_vwap_map.get(sym, {}).get(d_str, _safe_float(r["vwap"], digits=2, default=0.0))
+                c_val = _safe_float(r["Close"], digits=2, default=0.0) or 0.0
                 c_list.append(
                     {
                         "date": d_str,
                         "o": _safe_float(r["Open"], digits=2, default=0.0) or 0.0,
                         "h": _safe_float(r["High"], digits=2, default=0.0) or 0.0,
                         "l": _safe_float(r["Low"], digits=2, default=0.0) or 0.0,
-                        "c": _safe_float(r["Close"], digits=2, default=0.0) or 0.0,
+                        "c": c_val,
                         "v": _safe_int(r["Volume"], default=0),
-                        "vwap": _safe_float(v_val, digits=2, default=0.0) or 0.0,
+                        "vwap": c_val,
                     }
                 )
             candles_dict[sym] = c_list
@@ -908,36 +848,37 @@ def build_json_payload(
     latest_date_str = history_list[-1]["date"] if history_list else datetime.now().strftime("%Y-%m-%d")
     floor_meta = capture_floor or {
         "minTurnoverM": round(turnover_min / 1_000_000.0, 2),
-        "minGain": 1.5,
-        "volMult": 1.0,
-        "minEmaVol": 10000.0,
-        "minPrice": 1.0,
-        "minMktCapM": 150.0,
+        "minGain": 0.0,
+        "volMult": 0.8,
+        "minEmaVol": 0.0,
+        "minPrice": 0.5,
+        "minMktCapM": 50.0,
     }
     return {
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "latestTradingDate": latest_date_str,
         "backtestDays": len(history_list),
         "universe": "All US (NYSE, NASDAQ, AMEX, CBOE, OTC & ADRs)",
-        "source": "Yahoo Finance EOD + 5m Intraday VWAP",
+        "source": "Yahoo Finance EOD (Price x Volume)",
         "maPeriods": list(MA_PERIODS),
         "captureFloor": floor_meta,
+        "meta": meta_dict,
         "history": history_list,
         "candles": candles_dict,
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Fetch US EOD + True Intraday VWAP Screener JSON")
+    parser = argparse.ArgumentParser(description="Fetch US EOD & Dollar Turnover (Price x Volume) Screener JSON")
     parser.add_argument("--output", default="us_eod_data.json", help="Output JSON path (default: us_eod_data.json)")
     parser.add_argument("--days", type=int, default=504, help="Backtest history trading days (default: 504 = 2 years)")
     parser.add_argument("--max-symbols", type=int, default=0, help="Optional symbol limit for quick testing (0 = all)")
-    parser.add_argument("--min-turnover", type=float, default=2.0, help="Min VWAP turnover in $M (default: 2.0)")
-    parser.add_argument("--min-gain", type=float, default=1.5, help="Min daily %% gain (default: 1.5)")
-    parser.add_argument("--min-vol-mult", type=float, default=1.0, help="Min volume multiplier vs 20d SMA (default: 1.0)")
-    parser.add_argument("--min-ema-vol", type=float, default=10000.0, help="Min 30-day EMA volume (default: 10000)")
-    parser.add_argument("--min-price", type=float, default=1.0, help="Min closing price in USD (default: 1.0)")
-    parser.add_argument("--min-mkt-cap", type=float, default=150.0, help="Min market cap in $M (default: 150.0)")
+    parser.add_argument("--min-turnover", type=float, default=1.0, help="Min Price x Volume turnover in $M (default: 1.0)")
+    parser.add_argument("--min-gain", type=float, default=0.0, help="Min daily %% gain (default: 0.0)")
+    parser.add_argument("--min-vol-mult", type=float, default=0.8, help="Min volume multiplier vs 20d SMA (default: 0.8)")
+    parser.add_argument("--min-ema-vol", type=float, default=0.0, help="Min 30-day EMA volume (default: 0)")
+    parser.add_argument("--min-price", type=float, default=0.5, help="Min closing price in USD (default: 0.5)")
+    parser.add_argument("--min-mkt-cap", type=float, default=50.0, help="Min market cap in $M (default: 50.0)")
     args = parser.parse_args()
 
     turnover_dollars = args.min_turnover * 1_000_000.0
@@ -961,7 +902,7 @@ def main() -> None:
         close_min=args.min_price,
         turnover_min=turnover_dollars,
     )
-    qualified_meta, true_vwap_map = fetch_fundamentals_and_true_intraday_vwap(
+    qualified_meta = fetch_fundamentals_metadata(
         candidates,
         min_mkt_cap_m=args.min_mkt_cap,
     )
@@ -969,7 +910,6 @@ def main() -> None:
         universe,
         candidates,
         qualified_meta,
-        true_vwap_map,
         turnover_min=turnover_dollars,
         capture_floor=capture_floor,
     )
