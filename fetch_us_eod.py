@@ -589,8 +589,30 @@ def _bulk_fetch_nasdaq_screener_meta(min_mkt_cap_m: float = 300.0) -> Dict[str, 
             "https://api.nasdaq.com/api/screener/stocks",
             params={"tableonly": "true", "limit": "25000", "download": "true"},
             headers=headers,
-            timeout=15,
+            timeout=20,
         )
+        if resp.status_code != 200:
+            return nasdaq_meta
+        payload = resp.json()
+        rows = (((payload or {}).get("data") or {}).get("rows")) or []
+        for row in rows:
+            sym = str(row.get("symbol", "")).strip().upper().replace(".", "-")
+            if not sym:
+                continue
+            raw_cap = _extract_raw_num(row.get("marketCap"))
+            if raw_cap is None:
+                continue
+            mkt_cap_m = _safe_float(raw_cap / 1_000_000.0, digits=1, default=0.0) or 0.0
+            if mkt_cap_m <= min_mkt_cap_m:
+                continue
+            raw_sector = str(row.get("sector") or "").strip()
+            sec_key = SECTOR_MAP.get(raw_sector, "")
+            nasdaq_meta[sym] = {"mktCapM": mkt_cap_m, "sector": sec_key}
+    except Exception as exc:
+        print(f"      Note: NASDAQ screener supplement skipped ({exc})")
+    return nasdaq_meta
+
+
 def _fetch_single_ticker_meta(sym: str, last_close: float = 0.0) -> Tuple[Optional[float], str]:
     """
     Gentle single-ticker fallback via yfinance fast_info + get_info() for any
@@ -673,6 +695,7 @@ def fetch_fundamentals_metadata(
         unresolved_syms.sort(
             key=lambda s: float(candidates[s]["dollar_turnover_20d"].max()) if s in candidates else 0.0,
             reverse=True,
+        )
         check_subset = unresolved_syms[:500]
         print(f"      Checking top {len(check_subset):,} remaining liquid tickers via fast_info / get_info()...")
 
