@@ -591,42 +591,42 @@ def _bulk_fetch_nasdaq_screener_meta(min_mkt_cap_m: float = 300.0) -> Dict[str, 
             headers=headers,
             timeout=15,
         )
-        if resp.status_code != 200:
-            return nasdaq_meta
-        rows = ((resp.json() or {}).get("data") or {}).get("rows") or []
-        for r in rows:
-            sym = str(r.get("symbol", "")).strip().upper().replace(".", "-")
-            if not sym:
-                continue
-            raw_cap = _extract_raw_num(r.get("marketCap"))
-            if raw_cap is None:
-                continue
-            mkt_cap_m = _safe_float(raw_cap / 1_000_000.0, digits=1, default=0.0) or 0.0
-            if mkt_cap_m <= min_mkt_cap_m:
-                continue
-            raw_sector = str(r.get("sector") or "").strip()
-            sec_key = SECTOR_MAP.get(raw_sector, "")
-            nasdaq_meta[sym] = {"mktCapM": mkt_cap_m, "sector": sec_key}
-    except Exception:
-        pass
-    return nasdaq_meta
-
-
-def _fetch_single_ticker_meta(sym: str) -> Tuple[Optional[float], str]:
+def _fetch_single_ticker_meta(sym: str, last_close: float = 0.0) -> Tuple[Optional[float], str]:
     """
-    Gentle single-ticker fallback via yfinance get_info() for any remaining
-    liquid candidate not covered by the bulk screener directories.
+    Gentle single-ticker fallback via yfinance fast_info + get_info() for any
+    remaining liquid candidate not covered by the bulk screener directories.
     """
     time.sleep(random.uniform(0.15, 0.35))
+    raw_cap: Optional[float] = None
+    sec_key = ""
     try:
-        info = yf.Ticker(sym).get_info() or {}
-        raw_cap = _extract_raw_num(info.get("marketCap"))
+        t = yf.Ticker(sym)
+        try:
+            fi = t.fast_info
+            cap_val = getattr(fi, "market_cap", None)
+            if cap_val is None and hasattr(fi, "get"):
+                cap_val = fi.get("market_cap")
+            raw_cap = _extract_raw_num(cap_val)
+            if raw_cap is None and last_close > 0:
+                shares_val = getattr(fi, "shares", None)
+                if shares_val is None and hasattr(fi, "get"):
+                    shares_val = fi.get("shares")
+                shares_num = _extract_raw_num(shares_val)
+                if shares_num is not None:
+                    raw_cap = shares_num * last_close
+        except Exception:
+            pass
+
+        info = t.get_info() or {}
+        if raw_cap is None:
+            raw_cap = _extract_raw_num(info.get("marketCap"))
         raw_sector = str(
             info.get("sector") or info.get("sectorDisp") or info.get("sectorKey") or ""
         ).strip()
-        return raw_cap, SECTOR_MAP.get(raw_sector, "")
+        sec_key = SECTOR_MAP.get(raw_sector, "")
     except Exception:
-        return None, ""
+        pass
+    return raw_cap, sec_key
 
 
 def fetch_fundamentals_metadata(
@@ -673,15 +673,15 @@ def fetch_fundamentals_metadata(
         unresolved_syms.sort(
             key=lambda s: float(candidates[s]["dollar_turnover_20d"].max()) if s in candidates else 0.0,
             reverse=True,
-        )
-        check_subset = unresolved_syms[:400]
-        print(f"      Checking top {len(check_subset):,} remaining liquid tickers via get_info()...")
+        check_subset = unresolved_syms[:500]
+        print(f"      Checking top {len(check_subset):,} remaining liquid tickers via fast_info / get_info()...")
 
         def _worker(t_sym: str) -> Tuple[str, Optional[float], str]:
-            cap_v, sec_v = _fetch_single_ticker_meta(t_sym)
+            last_c = float(candidates[t_sym]["Close"].iloc[-1]) if t_sym in candidates else 0.0
+            cap_v, sec_v = _fetch_single_ticker_meta(t_sym, last_close=last_c)
             return t_sym, cap_v, sec_v
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=4) as pool:
             futures = [pool.submit(_worker, s) for s in check_subset]
             for fut in as_completed(futures):
                 try:
