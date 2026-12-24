@@ -588,7 +588,9 @@ def _fetch_sector_band_quotes(
             if sym in non_equity_blacklist or not _is_valid_equity_ticker(sym):
                 continue
 
-            raw_cap = _extract_raw_num(q.get("marketCap") or q.get("intradaymarketcap"))
+            raw_cap = _extract_raw_num(
+                q.get("marketCap") or q.get("intradaymarketcap") or q.get("lastCloseMarketCap")
+            )
             if raw_cap is None:
                 continue
             mkt_cap_m = _safe_float(raw_cap / 1_000_000.0, digits=1, default=0.0) or 0.0
@@ -864,24 +866,8 @@ def download_daily_ohlcv_batched(
     rate-limited batch) so Yahoo Finance does not trigger HTTP 429 bans.
     """
     total = len(symbols)
-    batches = [symbols[i : i + batch_size] for i in range(0, total, batch_size)]
-    _log(f"[3/4] Downloading 5-year daily OHLCV in {len(batches)} batches ({total:,} equities)...")
-
-    daily_data: Dict[str, pd.DataFrame] = {}
-    for b_idx, batch in enumerate(batches, start=1):
-        raw_df = _download_yf_with_retry(batch, period="5y", interval="1d", max_retries=2, use_threads=True)
-        batch_ok = 0
-        missing_in_batch: List[str] = []
-
-        for sym in batch:
-            sub = _extract_ticker_df(raw_df, sym, len(batch))
-            if sub is not None:
-                daily_data[sym] = sub
-                batch_ok += 1
-            else:
-                missing_in_batch.append(sym)
-
-        # If a batch hit a transient 429 drop (>55% missing), cool down and retry once sequentially
+        # Retry missing tickers if a batch hit a transient 429 drop (>55% missing)
+        # OR had a small number of sporadic single-ticker glitches in an active batch.
         if len(batch) >= 20 and batch_ok < len(batch) * 0.45 and missing_in_batch:
             _log(
                 f"      Batch {b_idx}/{len(batches)} returned only {batch_ok}/{len(batch)}; "
@@ -898,6 +884,22 @@ def download_daily_ohlcv_batched(
                     if sub is not None:
                         daily_data[sym] = sub
                 time.sleep(1.5)
+        elif 0 < len(missing_in_batch) <= 25:
+            time.sleep(2.0 + random.uniform(0.3, 0.9))
+            retry_df = _download_yf_with_retry(
+                missing_in_batch, period="5y", interval="1d", max_retries=1, use_threads=False
+            )
+            recovered = 0
+            for sym in missing_in_batch:
+                sub = _extract_ticker_df(retry_df, sym, len(missing_in_batch))
+                if sub is not None:
+                    daily_data[sym] = sub
+                    recovered += 1
+            if recovered > 0:
+                _log(
+                    f"      Batch {b_idx}/{len(batches)} recovered "
+                    f"{recovered}/{len(missing_in_batch)} missing ticker(s)."
+                )
 
         if b_idx % 5 == 0 or b_idx == len(batches):
             _log(f"      Batch {b_idx}/{len(batches)} complete ({len(daily_data):,} active stocks)...")
@@ -926,10 +928,19 @@ def _compute_point_in_time_mtf_indicators(
     prev_close = close.shift(1)
     extra["prev_close"] = prev_close
 
-    # Daily volume & turnover metrics (Rule 1 uses 20-day SMA Volume; Rule 2 uses 30-day EMA Volume)
-    sma_vol_20 = volume.rolling(window=20, min_periods=1).mean()
+    # Daily volume & turnover metrics:
+    # Rule 1 compares today's volume strictly against the PRIOR 20 completed sessions
+    # (excluding today's spike from the baseline average); Rule 2 uses 30-day EMA Volume.
+    sma_vol_20 = volume.shift(1).rolling(window=20, min_periods=1).mean()
+    sma_vol_20_arr = sma_vol_20.to_numpy(dtype=float)
+    volume_arr = volume.to_numpy(dtype=float)
     ema_vol_30 = volume.ewm(span=30, adjust=False).mean()
-    vol_mult = np.where(sma_vol_20 > 0, volume / sma_vol_20, 0.0)
+    valid_sma = np.isfinite(sma_vol_20_arr) & (sma_vol_20_arr > 0)
+    vol_mult = np.where(
+        valid_sma,
+        volume_arr / np.where(valid_sma, sma_vol_20_arr, 1.0),
+        0.0,
+    )
     pct_chg = np.where(prev_close > 0, ((close - prev_close) / prev_close) * 100.0, 0.0)
     dollar_day = close * volume
     dollar_20d = dollar_day.rolling(window=20, min_periods=1).mean()
@@ -1344,7 +1355,12 @@ def main() -> None:
     parser.add_argument("--max-symbols", type=int, default=0, help="Optional symbol limit for quick testing (0 = all)")
     parser.add_argument("--min-turnover", type=float, default=1.0, help="Min Price x Volume turnover in $M (default: 1.0)")
     parser.add_argument("--min-gain", type=float, default=2.0, help="Min daily %% gain (default: 2.0)")
-    parser.add_argument("--min-vol-mult", type=float, default=0.8, help="Min volume multiplier vs 20d SMA (default: 0.8)")
+    parser.add_argument(
+        "--min-vol-mult",
+        type=float,
+        default=0.8,
+        help="Min volume multiplier vs prior 20-day SMA (default: 0.8; set 0.0 to capture quiet breakouts)",
+    )
     parser.add_argument("--min-ema-vol", type=float, default=0.0, help="Min 30-day EMA volume (default: 0)")
     parser.add_argument("--min-price", type=float, default=0.5, help="Min closing price in USD (default: 0.5)")
     parser.add_argument("--min-mkt-cap", type=float, default=300.0, help="Min market cap in $M (default: 300.0)")
