@@ -866,6 +866,29 @@ def download_daily_ohlcv_batched(
     rate-limited batch) so Yahoo Finance does not trigger HTTP 429 bans.
     """
     total = len(symbols)
+    batches = [symbols[i : i + batch_size] for i in range(0, total, batch_size)]
+    daily_data: Dict[str, pd.DataFrame] = {}
+
+    _log(
+        f"[3/4] Downloading 5-year daily OHLCV in {len(batches)} polite batches "
+        f"({total:,} symbols, {batch_size}/batch)..."
+    )
+
+    for b_idx, batch in enumerate(batches, start=1):
+        raw_df = _download_yf_with_retry(
+            batch, period="5y", interval="1d", max_retries=3, use_threads=True
+        )
+        batch_ok = 0
+        missing_in_batch: List[str] = []
+
+        for sym in batch:
+            sub = _extract_ticker_df(raw_df, sym, len(batch))
+            if sub is not None:
+                daily_data[sym] = sub
+                batch_ok += 1
+            else:
+                missing_in_batch.append(sym)
+
         # Retry missing tickers if a batch hit a transient 429 drop (>55% missing)
         # OR had a small number of sporadic single-ticker glitches in an active batch.
         if len(batch) >= 20 and batch_ok < len(batch) * 0.45 and missing_in_batch:
