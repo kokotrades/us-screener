@@ -2,10 +2,11 @@
 US Market EOD & Dollar Turnover (Price x Volume) Screener Data Generator
 ========================================================================
 Fetches All US Equities & ADRs (NYSE, NASDAQ, NYSE American/AMEX, CBOE & OTC),
-filters out ETFs, mutual funds, SPAC warrants/units/rights & preferreds,
-resolves Market Cap & true GICS Sectors in bulk FIRST (before downloading
-OHLCV bars so GitHub cloud IPs do not get rate-limited with HTTP 429),
-computes Dollar Turnover (Close x Volume), Daily/Weekly/Monthly Moving
+filters out ETFs, closed-end funds, mutual funds, SPAC warrants/units/rights
+& preferreds, resolves Market Cap & true GICS Sectors in bulk FIRST (before
+downloading OHLCV bars so GitHub cloud IPs do not get rate-limited with
+HTTP 429), validates latest-session bar completeness with spot-check health
+logs, computes Dollar Turnover (Close x Volume), Daily/Weekly/Monthly Moving
 Averages (EMA & SMA) with zero look-ahead bias, Weekly/Monthly Wilder RSI(14),
 and exports `us_eod_data.json` for the web dashboard.
 
@@ -126,11 +127,12 @@ DERIVATIVE_SUFFIX_RE = re.compile(
 )
 
 # Word-boundary regex for non-common-stock listings in NASDAQ Trader Security Name
-# (safely preserves names like "United Rentals", "BrightView", and ADRs)
+# (safely preserves operating companies like "United Rentals", "Realty Income", REITs, and ADRs)
 NON_EQUITY_NAME_RE = re.compile(
     r"\b(warrants?|rights?|units?|preferred|preference|debentures?|etns?|"
     r"exchange[\s-]traded|subordinated notes|senior notes|notes due|"
-    r"depositary shares? representing)\b",
+    r"depositary shares? representing|closed[\s-]end|income fund|bond fund|"
+    r"equity income fund|buy[\s-]write|dividend income fund)\b",
     re.IGNORECASE,
 )
 
@@ -342,10 +344,10 @@ def fetch_us_common_stocks(max_symbols: int = 0) -> Tuple[pd.DataFrame, Set[str]
     """
     [1/4] Builds the complete active US equity & ADR directory (NYSE, NASDAQ,
     AMEX, CBOE, OTC & ADRs), reading NASDAQ Trader FIRST to build an exact
-    blacklist of ETFs, Test Issues, Warrants, Units, Rights, and Preferreds so
-    they are also removed from SEC EDGAR (preventing Yahoo 429 bans).
+    blacklist of ETFs, closed-end funds, Test Issues, Warrants, Units, Rights,
+    and Preferreds so they are also removed from SEC EDGAR (preventing 429 bans).
     """
-    _log("[1/4] Fetching clean US Equities & ADRs directory (excluding ETFs/warrants/funds)...")
+    _log("[1/4] Fetching clean US Equities & ADRs directory (excluding ETFs/CEFs/warrants/funds)...")
     records: List[dict] = []
     seen_syms: Set[str] = set()
     non_equity_blacklist: Set[str] = set()
@@ -443,7 +445,7 @@ def fetch_us_common_stocks(max_symbols: int = 0) -> Tuple[pd.DataFrame, Set[str]
     exch_summary = universe["Exchange"].value_counts().to_dict()
     _log(
         f"      Loaded {len(universe):,} clean US equities & ADRs "
-        f"(excluded {skipped_etf_or_deriv:,} ETFs/warrants/units/rights/preferreds/funds)."
+        f"(excluded {skipped_etf_or_deriv:,} ETFs/CEFs/warrants/units/rights/preferreds/funds)."
     )
     _log(f"      Exchanges: {exch_summary}")
     return universe, non_equity_blacklist
@@ -862,8 +864,8 @@ def download_daily_ohlcv_batched(
 ) -> Dict[str, pd.DataFrame]:
     """
     [3/4] Downloads 5 years of regular-session daily OHLCV bars in polite
-    batches (100 tickers/batch with jitter pauses & targeted retry on any
-    rate-limited batch) so Yahoo Finance does not trigger HTTP 429 bans.
+    batches (100 tickers/batch with jitter pauses & complete missing-ticker
+    retry with zero dead zone) so Yahoo Finance does not trigger HTTP 429 bans.
     """
     total = len(symbols)
     batches = [symbols[i : i + batch_size] for i in range(0, total, batch_size)]
@@ -889,8 +891,8 @@ def download_daily_ohlcv_batched(
             else:
                 missing_in_batch.append(sym)
 
-        # Retry missing tickers if a batch hit a transient 429 drop (>55% missing)
-        # OR had a small number of sporadic single-ticker glitches in an active batch.
+        # Retry missing tickers if a batch hit a transient 429 drop (>55% missing),
+        # or sequentially in chunks of 25 for ANY smaller count (no 26-55 dead zone).
         if len(batch) >= 20 and batch_ok < len(batch) * 0.45 and missing_in_batch:
             _log(
                 f"      Batch {b_idx}/{len(batches)} returned only {batch_ok}/{len(batch)}; "
@@ -907,17 +909,21 @@ def download_daily_ohlcv_batched(
                     if sub is not None:
                         daily_data[sym] = sub
                 time.sleep(1.5)
-        elif 0 < len(missing_in_batch) <= 25:
+        elif missing_in_batch:
             time.sleep(2.0 + random.uniform(0.3, 0.9))
-            retry_df = _download_yf_with_retry(
-                missing_in_batch, period="5y", interval="1d", max_retries=1, use_threads=False
-            )
             recovered = 0
-            for sym in missing_in_batch:
-                sub = _extract_ticker_df(retry_df, sym, len(missing_in_batch))
-                if sub is not None:
-                    daily_data[sym] = sub
-                    recovered += 1
+            for sub_i in range(0, len(missing_in_batch), 25):
+                sub_chunk = missing_in_batch[sub_i : sub_i + 25]
+                retry_df = _download_yf_with_retry(
+                    sub_chunk, period="5y", interval="1d", max_retries=1, use_threads=False
+                )
+                for sym in sub_chunk:
+                    sub = _extract_ticker_df(retry_df, sym, len(sub_chunk))
+                    if sub is not None:
+                        daily_data[sym] = sub
+                        recovered += 1
+                if sub_i + 25 < len(missing_in_batch):
+                    time.sleep(1.0)
             if recovered > 0:
                 _log(
                     f"      Batch {b_idx}/{len(batches)} recovered "
@@ -931,6 +937,108 @@ def download_daily_ohlcv_batched(
             time.sleep(1.2 + random.uniform(0.2, 0.8))
 
     return daily_data
+
+
+def _log_spot_checks(
+    daily_data: Dict[str, pd.DataFrame],
+    bulk_meta: Dict[str, dict],
+    spot_tickers: Tuple[str, ...] = ("GNRC", "MAAS", "RPD", "TPR", "LVS", "ETJ", "NVDA"),
+) -> None:
+    """Prints raw last-bar OHLCV and baseline metrics for reference tickers."""
+    _log("      [Health] Spot-check of last downloaded bar per ticker:")
+    for sym in spot_tickers:
+        b_info = bulk_meta.get(sym)
+        cap_str = f"${b_info['mktCapM']:.0f}M" if b_info else "NOT_IN_BULK"
+        sec_str = (b_info.get("sector") or "blank") if b_info else "-"
+        df = daily_data.get(sym)
+        if df is None or df.empty:
+            _log(f"        {sym:5s}: NO_OHLCV (bulk_cap={cap_str}, sec={sec_str})")
+            continue
+        last_dt = pd.Timestamp(df.index[-1]).strftime("%Y-%m-%d")
+        last_c = float(df["Close"].iloc[-1])
+        last_v = int(round(float(df["Volume"].iloc[-1])))
+        if len(df) >= 2:
+            prev_c = float(df["Close"].iloc[-2])
+            pct = ((last_c - prev_c) / prev_c) * 100.0 if prev_c > 0 else 0.0
+            prior_20 = float(df["Volume"].iloc[:-1].tail(20).mean())
+            vm = (last_v / prior_20) if prior_20 > 0 else 0.0
+        else:
+            prev_c = last_c
+            pct = 0.0
+            prior_20 = 0.0
+            vm = 0.0
+        turn_m = (last_c * last_v) / 1_000_000.0
+        _log(
+            f"        {sym:5s}: last={last_dt} C=${last_c:.2f} (prev=${prev_c:.2f}, {pct:+.2f}%) "
+            f"V={last_v:,} (p20={prior_20:,.0f}, {vm:.2f}x) Turn=${turn_m:.2f}M "
+            f"Cap={cap_str} Sec={sec_str}"
+        )
+
+
+def inspect_and_guard_latest_session(
+    daily_data: Dict[str, pd.DataFrame],
+    bulk_meta: Dict[str, dict],
+    allow_partial: bool = False,
+) -> Optional[str]:
+    """
+    Logs coverage of the 3 most recent trading dates in `daily_data` and
+    spot-checks reference tickers. If Yahoo Finance has only published a
+    partial/placeholder newest session (< 25% of the prior day's active
+    Volume > 0 count), strips that incomplete date in-place so the dashboard
+    is not overwritten with a bogus 1-stock 'Auto-Synced' day.
+    """
+    if not daily_data:
+        return None
+
+    date_present: Dict[str, int] = {}
+    date_pos_vol: Dict[str, int] = {}
+    for df in daily_data.values():
+        if df.empty:
+            continue
+        tail = df.tail(5)
+        for dt, vol_val in zip(tail.index, tail["Volume"].to_numpy(dtype=float)):
+            d_str = pd.Timestamp(dt).strftime("%Y-%m-%d")
+            date_present[d_str] = date_present.get(d_str, 0) + 1
+            if math.isfinite(vol_val) and vol_val > 0:
+                date_pos_vol[d_str] = date_pos_vol.get(d_str, 0) + 1
+
+    recent_dates = sorted(date_present.keys())[-3:]
+    _log("      [Health] Recent session bar coverage across downloaded stocks:")
+    for d_str in recent_dates:
+        _log(
+            f"        {d_str}: {date_present.get(d_str, 0):,}/{len(daily_data):,} present "
+            f"({date_pos_vol.get(d_str, 0):,} with Volume > 0)"
+        )
+
+    _log_spot_checks(daily_data, bulk_meta)
+
+    if allow_partial or len(recent_dates) < 2:
+        return None
+
+    latest_str = recent_dates[-1]
+    prev_str = recent_dates[-2]
+    latest_pos = date_pos_vol.get(latest_str, 0)
+    prev_pos = date_pos_vol.get(prev_str, 0)
+
+    if prev_pos >= 200 and latest_pos < int(prev_pos * 0.25):
+        _log(
+            f"      WARNING: Latest date {latest_str} looks INCOMPLETE on Yahoo Finance "
+            f"({latest_pos:,} stocks with Volume > 0 vs {prev_pos:,} on {prev_str}). "
+            f"Dropping {latest_str} so us_eod_data.json keeps the last complete session ({prev_str})."
+        )
+        to_delete: List[str] = []
+        for sym, df in daily_data.items():
+            if not df.empty and pd.Timestamp(df.index[-1]).strftime("%Y-%m-%d") == latest_str:
+                trimmed = df.iloc[:-1]
+                if len(trimmed) >= 25:
+                    daily_data[sym] = trimmed
+                else:
+                    to_delete.append(sym)
+        for sym in to_delete:
+            del daily_data[sym]
+        return latest_str
+
+    return None
 
 
 def _compute_point_in_time_mtf_indicators(
@@ -1087,6 +1195,75 @@ def prefilter_candidates(
 
     _log(f"      Found {len(candidates):,} candidate symbols with at least 1 breakout trigger.")
     return candidates
+
+
+def log_latest_filter_funnel(
+    candidates: Dict[str, pd.DataFrame],
+    qualified_meta: Dict[str, dict],
+    vol_mult_min: float,
+    ema_vol30_min: float,
+    pct_gain_min: float,
+    close_min: float,
+    turnover_min: float,
+) -> None:
+    """Prints a per-rule pass count on the latest date for qualified stocks."""
+    if not qualified_meta:
+        return
+    latest_ts: Optional[pd.Timestamp] = None
+    for sym in qualified_meta:
+        df = candidates.get(sym)
+        if df is not None and not df.empty:
+            ts = pd.Timestamp(df.index[-1])
+            if latest_ts is None or ts > latest_ts:
+                latest_ts = ts
+    if latest_ts is None:
+        return
+
+    d_str = latest_ts.strftime("%Y-%m-%d")
+    n_row = 0
+    n_vol_pos = 0
+    n_price = 0
+    n_gain = 0
+    n_vm = 0
+    n_ema = 0
+    n_turn = 0
+    n_all = 0
+    for sym in qualified_meta:
+        df = candidates.get(sym)
+        if df is None or df.empty or latest_ts not in df.index:
+            continue
+        row = df.loc[latest_ts]
+        if isinstance(row, pd.DataFrame):
+            row = row.iloc[-1]
+        n_row += 1
+        if float(row["Volume"]) > 0:
+            n_vol_pos += 1
+        if float(row["Close"]) > close_min:
+            n_price += 1
+        if float(row["pct_chg"]) >= pct_gain_min:
+            n_gain += 1
+        if float(row["vol_mult"]) >= vol_mult_min:
+            n_vm += 1
+        if float(row["ema_vol_30"]) >= ema_vol30_min:
+            n_ema += 1
+        if (
+            float(row["dollar_turnover_day"]) >= turnover_min
+            or float(row["dollar_turnover_20d"]) >= turnover_min
+        ):
+            n_turn += 1
+        if bool(row["pre_pass"]):
+            n_all += 1
+
+    _log(
+        f"      [Health] Latest session {d_str} filter funnel across "
+        f"{len(qualified_meta):,} qualified stocks:"
+    )
+    _log(
+        f"        Has row={n_row:,} | Vol>0={n_vol_pos:,} | Close>${close_min:.2f}={n_price:,} | "
+        f"Gain>={pct_gain_min:.1f}%={n_gain:,} | VolMult>={vol_mult_min:.2f}x={n_vm:,} | "
+        f"EMA30>={ema_vol30_min:,.0f}={n_ema:,} | Turn>=${turnover_min / 1e6:.1f}M={n_turn:,} | "
+        f"ALL={n_all:,}"
+    )
 
 
 def _fetch_sector_via_search(sym: str, yahoo_sess: YahooCrumbSession) -> str:
@@ -1387,6 +1564,11 @@ def main() -> None:
     parser.add_argument("--min-ema-vol", type=float, default=0.0, help="Min 30-day EMA volume (default: 0)")
     parser.add_argument("--min-price", type=float, default=0.5, help="Min closing price in USD (default: 0.5)")
     parser.add_argument("--min-mkt-cap", type=float, default=300.0, help="Min market cap in $M (default: 300.0)")
+    parser.add_argument(
+        "--allow-partial-latest",
+        action="store_true",
+        help="Do not drop an incomplete newest session (< 25%% Volume>0 coverage vs prior session)",
+    )
     args = parser.parse_args()
 
     turnover_dollars = args.min_turnover * 1_000_000.0
@@ -1401,7 +1583,7 @@ def main() -> None:
 
     yahoo_sess = YahooCrumbSession()
 
-    # [1/4] Build clean US equity directory (removes ETFs, mutual funds, warrants, units, rights, preferreds)
+    # [1/4] Build clean US equity directory (removes ETFs, CEFs, mutual funds, warrants, units, rights, preferreds)
     universe, non_equity_blacklist = fetch_us_common_stocks(max_symbols=args.max_symbols)
 
     # [2/4] Pre-fetch Market Cap & true 11 GICS Sectors FIRST while IP is fresh (prevents HTTP 429 bans!)
@@ -1426,8 +1608,13 @@ def main() -> None:
                 f"directory ({len(download_symbols):,} tickers)."
             )
 
-    # [3/4] Polite batched 5-year daily OHLCV download + indicator & breakout evaluation
+    # [3/4] Polite batched 5-year daily OHLCV download + latest-session health check + indicator evaluation
     daily_data = download_daily_ohlcv_batched(download_symbols, batch_size=100)
+    dropped_date = inspect_and_guard_latest_session(
+        daily_data=daily_data,
+        bulk_meta=bulk_meta,
+        allow_partial=args.allow_partial_latest,
+    )
     candidates = prefilter_candidates(
         daily_data,
         backtest_days=args.days,
@@ -1444,6 +1631,16 @@ def main() -> None:
         bulk_meta=bulk_meta,
         min_mkt_cap_m=args.min_mkt_cap,
         yahoo_sess=yahoo_sess,
+    )
+
+    log_latest_filter_funnel(
+        candidates=candidates,
+        qualified_meta=qualified_meta,
+        vol_mult_min=args.min_vol_mult,
+        ema_vol30_min=args.min_ema_vol,
+        pct_gain_min=args.min_gain,
+        close_min=args.min_price,
+        turnover_min=turnover_dollars,
     )
 
     payload = build_json_payload(
@@ -1480,6 +1677,8 @@ def main() -> None:
     latest_count = len(payload["history"][-1]["stocks"]) if payload["history"] else 0
     _log("\n========================================================")
     _log(f"SUCCESS! Saved real US EOD backtest data to: {args.output}")
+    if dropped_date:
+        _log(f"Skipped Partial Date: {dropped_date} (Yahoo Finance had not finalized bars yet)")
     _log(f"Latest Session Date : {payload['latestTradingDate']}")
     _log(f"Latest Matches      : {latest_count} stocks")
     _log(f"Total Backtest Days : {len(payload['history'])} trading days")
