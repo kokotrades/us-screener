@@ -832,7 +832,7 @@ def _extract_ticker_df(raw_df: pd.DataFrame, sym: str, batch_len: int) -> Option
 
 def _download_yf_with_retry(
     tickers: List[str],
-    period: str = "5y",
+    period: str = "10y",
     interval: str = "1d",
     max_retries: int = 3,
     use_threads: bool = True,
@@ -861,9 +861,10 @@ def _download_yf_with_retry(
 def download_daily_ohlcv_batched(
     symbols: List[str],
     batch_size: int = 100,
+    period: str = "10y",
 ) -> Dict[str, pd.DataFrame]:
     """
-    [3/4] Downloads 5 years of regular-session daily OHLCV bars in polite
+    [3/4] Downloads 10 years of regular-session daily OHLCV bars in polite
     batches (100 tickers/batch with jitter pauses & complete missing-ticker
     retry with zero dead zone) so Yahoo Finance does not trigger HTTP 429 bans.
     """
@@ -872,13 +873,13 @@ def download_daily_ohlcv_batched(
     daily_data: Dict[str, pd.DataFrame] = {}
 
     _log(
-        f"[3/4] Downloading 5-year daily OHLCV in {len(batches)} polite batches "
+        f"[3/4] Downloading {period} daily OHLCV in {len(batches)} polite batches "
         f"({total:,} symbols, {batch_size}/batch)..."
     )
 
     for b_idx, batch in enumerate(batches, start=1):
         raw_df = _download_yf_with_retry(
-            batch, period="5y", interval="1d", max_retries=3, use_threads=True
+            batch, period=period, interval="1d", max_retries=3, use_threads=True
         )
         batch_ok = 0
         missing_in_batch: List[str] = []
@@ -902,7 +903,7 @@ def download_daily_ohlcv_batched(
             for sub_i in range(0, len(missing_in_batch), 25):
                 sub_chunk = missing_in_batch[sub_i : sub_i + 25]
                 retry_df = _download_yf_with_retry(
-                    sub_chunk, period="5y", interval="1d", max_retries=2, use_threads=False
+                    sub_chunk, period=period, interval="1d", max_retries=2, use_threads=False
                 )
                 for sym in sub_chunk:
                     sub = _extract_ticker_df(retry_df, sym, len(sub_chunk))
@@ -915,7 +916,7 @@ def download_daily_ohlcv_batched(
             for sub_i in range(0, len(missing_in_batch), 25):
                 sub_chunk = missing_in_batch[sub_i : sub_i + 25]
                 retry_df = _download_yf_with_retry(
-                    sub_chunk, period="5y", interval="1d", max_retries=1, use_threads=False
+                    sub_chunk, period=period, interval="1d", max_retries=1, use_threads=False
                 )
                 for sym in sub_chunk:
                     sub = _extract_ticker_df(retry_df, sym, len(sub_chunk))
@@ -1041,15 +1042,46 @@ def inspect_and_guard_latest_session(
     return None
 
 
+def _compute_tradingview_rma(series: pd.Series, length: int = 14) -> pd.Series:
+    """
+    Computes TradingView's exact ta.rma() (Wilder's Moving Average), seeded with
+    the Simple Moving Average (SMA) of the first `length` valid (non-NaN) values.
+    """
+    arr = series.to_numpy(dtype=float)
+    n = len(arr)
+    out = np.full(n, np.nan, dtype=float)
+    if length <= 0 or n < length:
+        return pd.Series(out, index=series.index)
+
+    valid_idx = np.flatnonzero(np.isfinite(arr))
+    if len(valid_idx) < length:
+        return pd.Series(out, index=series.index)
+
+    seed_pos = int(valid_idx[length - 1])
+    seed_val = float(np.mean(arr[valid_idx[:length]]))
+    out[seed_pos] = seed_val
+
+    alpha = 1.0 / float(length)
+    one_minus_alpha = 1.0 - alpha
+    prev = seed_val
+    for i in range(seed_pos + 1, n):
+        v = arr[i]
+        if np.isfinite(v):
+            prev = alpha * v + one_minus_alpha * prev
+        out[i] = prev
+    return pd.Series(out, index=series.index)
+
+
 def _compute_point_in_time_mtf_indicators(
     df: pd.DataFrame,
     backtest_days: int,
 ) -> pd.DataFrame:
     """
     Computes Daily, Weekly (1W), and Monthly (1M) EMA/SMA (all MA_PERIODS) plus
-    Wilder RSI(14) on 1W and 1M with ZERO look-ahead bias (every trading day sees
-    the live running bar built strictly from prior completed periods + today's close).
-    Assembles all columns in a single pd.concat() to prevent DataFrame fragmentation.
+    TradingView-exact SMA-seeded Wilder RSI(14) on 1W and 1M with ZERO look-ahead
+    bias (every trading day sees the live running bar built strictly from prior
+    completed periods + today's close). Assembles all columns in a single
+    pd.concat() to prevent DataFrame fragmentation.
     """
     close = df["Close"].astype(float)
     volume = df["Volume"].astype(float)
@@ -1093,6 +1125,7 @@ def _compute_point_in_time_mtf_indicators(
         extra[f"prev_sma_{p}"] = sma_s.shift(1)
 
     # Point-in-time Weekly (1W) & Monthly (1M) Wilder RSI(14) + EMA/SMA
+    rsi_len = 14
     for prefix, period_freq in (("w", "W-FRI"), ("m", "M")):
         p_idx = idx.to_period(period_freq)
         p_close = close.groupby(p_idx).last().sort_index()
@@ -1100,22 +1133,43 @@ def _compute_point_in_time_mtf_indicators(
         aligned_prev_c = p_idx.map(prev_p_close_map).to_numpy(dtype=float)
         extra[f"{prefix}_prev_close"] = aligned_prev_c
 
-        # Point-in-time Wilder RSI(14)
+        # Point-in-time TradingView Wilder RSI(14) using SMA-14-seeded ta.rma()
         p_delta = p_close.diff()
         p_gain = p_delta.clip(lower=0.0)
         p_loss = (-p_delta).clip(lower=0.0)
-        p_avg_gain = p_gain.ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
-        p_avg_loss = p_loss.ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
+        p_avg_gain = _compute_tradingview_rma(p_gain, length=rsi_len)
+        p_avg_loss = _compute_tradingview_rma(p_loss, length=rsi_len)
 
         prev_ag = p_idx.map(p_avg_gain.shift(1)).to_numpy(dtype=float)
         prev_al = p_idx.map(p_avg_loss.shift(1)).to_numpy(dtype=float)
+        # Seed the 14th live bar using the prior 13 completed changes + live change
+        p_gain_sum_prev = p_gain.rolling(window=rsi_len - 1, min_periods=rsi_len - 1).sum().shift(1)
+        p_loss_sum_prev = p_loss.rolling(window=rsi_len - 1, min_periods=rsi_len - 1).sum().shift(1)
+        prev_g_sum = p_idx.map(p_gain_sum_prev).to_numpy(dtype=float)
+        prev_l_sum = p_idx.map(p_loss_sum_prev).to_numpy(dtype=float)
         cur_close_arr = close.to_numpy(dtype=float)
 
         live_delta = cur_close_arr - aligned_prev_c
         live_gain = np.where(np.isfinite(live_delta) & (live_delta > 0), live_delta, 0.0)
         live_loss = np.where(np.isfinite(live_delta) & (live_delta < 0), -live_delta, 0.0)
-        cur_ag = (prev_ag * 13.0 + live_gain) / 14.0
-        cur_al = (prev_al * 13.0 + live_loss) / 14.0
+        cur_ag = np.where(
+            np.isfinite(prev_ag),
+            (prev_ag * (rsi_len - 1) + live_gain) / float(rsi_len),
+            np.where(
+                np.isfinite(prev_g_sum),
+                (prev_g_sum + live_gain) / float(rsi_len),
+                np.nan,
+            ),
+        )
+        cur_al = np.where(
+            np.isfinite(prev_al),
+            (prev_al * (rsi_len - 1) + live_loss) / float(rsi_len),
+            np.where(
+                np.isfinite(prev_l_sum),
+                (prev_l_sum + live_loss) / float(rsi_len),
+                np.nan,
+            ),
+        )
 
         rsi_vals = np.full(len(cur_close_arr), 50.0, dtype=float)
         valid_rsi = np.isfinite(cur_ag) & np.isfinite(cur_al)
@@ -1167,7 +1221,7 @@ def prefilter_candidates(
     turnover_min: float = 1_000_000.0,
 ) -> Dict[str, pd.DataFrame]:
     """
-    Computes all technical indicators across the full 5-year history, slices to
+    Computes all technical indicators across the full 10-year history, slices to
     the last `backtest_days` trading sessions, and keeps every stock that
     triggered the baseline breakout rules at least once.
     """
@@ -1608,8 +1662,8 @@ def main() -> None:
                 f"directory ({len(download_symbols):,} tickers)."
             )
 
-    # [3/4] Polite batched 5-year daily OHLCV download + latest-session health check + indicator evaluation
-    daily_data = download_daily_ohlcv_batched(download_symbols, batch_size=100)
+    # [3/4] Polite batched 10-year daily OHLCV download + latest-session health check + indicator evaluation
+    daily_data = download_daily_ohlcv_batched(download_symbols, batch_size=100, period="10y")
     dropped_date = inspect_and_guard_latest_session(
         daily_data=daily_data,
         bulk_meta=bulk_meta,
